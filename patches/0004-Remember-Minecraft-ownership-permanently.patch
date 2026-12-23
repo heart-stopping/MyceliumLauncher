@@ -1,0 +1,158 @@
+From dda81c7ae32b5dabb3c169a1912bedd06ab82bd0 Mon Sep 17 00:00:00 2001
+From: atcraft <contributors@atcraft.org>
+Date: Sun, 20 Dec 2026 01:32:53 +0000
+Subject: [PATCH 4/6] Remember Minecraft ownership permanently
+
+---
+ launcher/Application.cpp                         |  1 +
+ launcher/LaunchController.cpp                    |  6 ++++--
+ launcher/minecraft/auth/AccountList.cpp          |  5 +++++
+ launcher/minecraft/auth/MinecraftAccount.cpp     | 16 ++++++++++------
+ launcher/minecraft/auth/MinecraftAccount.h       |  2 +-
+ .../minecraft/auth/steps/EntitlementsStep.cpp    |  6 +++++-
+ 6 files changed, 26 insertions(+), 10 deletions(-)
+
+diff --git a/launcher/Application.cpp b/launcher/Application.cpp
+index 1a24ed3c9..c076ae951 100644
+--- a/launcher/Application.cpp
++++ b/launcher/Application.cpp
+@@ -771,6 +771,7 @@ Application::Application(int& argc, char** argv) : QApplication(argc, argv)
+ 
+         // Legacy settings
+         m_settings->registerSetting("OnlineFixes", false);
++        m_settings->registerSetting("OwnsMinecraft", false);
+ 
+         // authlib-injector
+         m_settings->registerSetting("AuthlibInjectorVersion", "");
+diff --git a/launcher/LaunchController.cpp b/launcher/LaunchController.cpp
+index d52a2a14c..5b2d201b3 100644
+--- a/launcher/LaunchController.cpp
++++ b/launcher/LaunchController.cpp
+@@ -135,11 +135,13 @@ LaunchDecision LaunchController::decideLaunchMode()
+         return LaunchDecision::Continue;
+     }
+ 
+-    const auto* accounts = APPLICATION->accounts();
++    auto* accounts = APPLICATION->accounts();
+     MinecraftAccountPtr accountToCheck = nullptr;
+ 
+     if (m_accountToUse->accountType() != AccountType::Offline) {
+-        accountToCheck = m_accountToUse->ownsMinecraft() ? m_accountToUse : nullptr;
++        const bool canUse = m_accountToUse->accountType() == AccountType::MSA ? m_accountToUse->ownsMinecraft()
++                                                                              : accounts->anyAccountIsValid();
++        accountToCheck = canUse ? m_accountToUse : nullptr;
+     } else if (const auto defaultAccount = accounts->defaultAccount(); defaultAccount && defaultAccount->ownsMinecraft()) {
+         accountToCheck = defaultAccount;
+     } else {
+diff --git a/launcher/minecraft/auth/AccountList.cpp b/launcher/minecraft/auth/AccountList.cpp
+index 63e9517f5..64b86cfa5 100644
+--- a/launcher/minecraft/auth/AccountList.cpp
++++ b/launcher/minecraft/auth/AccountList.cpp
+@@ -36,6 +36,8 @@
+ 
+ #include "AccountList.h"
+ #include "AccountData.h"
++#include "Application.h"
++#include "settings/SettingsObject.h"
+ #include "tasks/Task.h"
+ 
+ #include <QDir>
+@@ -578,6 +580,9 @@ void AccountList::setListFilePath(QString path, bool autosave)
+ 
+ bool AccountList::anyAccountIsValid()
+ {
++    if (APPLICATION->settings()->get("OwnsMinecraft").toBool()) {
++        return true;
++    }
+     for (auto account : m_accounts) {
+         if (account->ownsMinecraft()) {
+             return true;
+diff --git a/launcher/minecraft/auth/MinecraftAccount.cpp b/launcher/minecraft/auth/MinecraftAccount.cpp
+index cdb820db2..751bc0b35 100644
+--- a/launcher/minecraft/auth/MinecraftAccount.cpp
++++ b/launcher/minecraft/auth/MinecraftAccount.cpp
+@@ -51,14 +51,24 @@
+ 
+ #include <QPainter>
+ 
++#include "Application.h"
+ #include "minecraft/auth/AccountData.h"
+ #include "minecraft/auth/AuthFlow.h"
++#include "settings/SettingsObject.h"
+ 
+ MinecraftAccount::MinecraftAccount(QObject* parent) : QObject(parent)
+ {
+     data.internalId = QUuid::createUuid().toString(QUuid::Id128);
+ }
+ 
++bool MinecraftAccount::ownsMinecraft() const
++{
++    if (data.type == AccountType::MSA) {
++        return data.minecraftEntitlement.ownsMinecraft;
++    }
++    return APPLICATION->settings()->get("OwnsMinecraft").toBool();
++}
++
+ MinecraftAccountPtr MinecraftAccount::loadFromJsonV3(const QJsonObject& json)
+ {
+     MinecraftAccountPtr account(new MinecraftAccount());
+@@ -74,9 +84,6 @@ MinecraftAccountPtr MinecraftAccount::createFromUsernameAuthlibInjector(const QS
+     account->data.type = AccountType::AuthlibInjector;
+     account->data.yggdrasilToken.extra["userName"] = username;
+     account->data.yggdrasilToken.extra["clientToken"] = QUuid::createUuid().toString(QUuid::Id128);
+-    account->data.minecraftEntitlement.ownsMinecraft = true;
+-    account->data.minecraftEntitlement.canPlayMinecraft = true;
+-    account->data.minecraftEntitlement.validity = Validity::Certain;
+ 
+     account->data.customAuthlibInjectorUrl = authlibInjectorUrl;
+     return account;
+@@ -88,9 +95,6 @@ MinecraftAccountPtr MinecraftAccount::createMycelium(const QString& username, co
+     account->data.type = AccountType::Mycelium;
+     account->data.yggdrasilToken.extra["userName"] = username;
+     account->data.yggdrasilToken.extra["clientToken"] = QUuid::createUuid().toString(QUuid::Id128);
+-    account->data.minecraftEntitlement.ownsMinecraft = true;
+-    account->data.minecraftEntitlement.canPlayMinecraft = true;
+-    account->data.minecraftEntitlement.validity = Validity::Certain;
+     account->data.myceliumDid = did;
+     return account;
+ }
+diff --git a/launcher/minecraft/auth/MinecraftAccount.h b/launcher/minecraft/auth/MinecraftAccount.h
+index 1d24ebcf4..2e539060d 100644
+--- a/launcher/minecraft/auth/MinecraftAccount.h
++++ b/launcher/minecraft/auth/MinecraftAccount.h
+@@ -121,7 +121,7 @@ class MinecraftAccount : public QObject, public Usable {
+ 
+     AccountType accountType() const noexcept { return data.type; }
+ 
+-    bool ownsMinecraft() const { return data.type != AccountType::Offline && data.minecraftEntitlement.ownsMinecraft; }
++    bool ownsMinecraft() const;
+ 
+     bool hasProfile() const { return data.profileId().size() != 0; }
+ 
+diff --git a/launcher/minecraft/auth/steps/EntitlementsStep.cpp b/launcher/minecraft/auth/steps/EntitlementsStep.cpp
+index 99c51d019..043f0452e 100644
+--- a/launcher/minecraft/auth/steps/EntitlementsStep.cpp
++++ b/launcher/minecraft/auth/steps/EntitlementsStep.cpp
+@@ -9,6 +9,7 @@
+ #include "Application.h"
+ #include "Logging.h"
+ #include "minecraft/auth/Parsers.h"
++#include "settings/SettingsObject.h"
+ #include "net/Request.h"
+ #include "net/NetJob.h"
+ #include "net/RawHeaderProxy.h"
+@@ -51,7 +52,10 @@ void EntitlementsStep::onRequestDone(QByteArray* response)
+ 
+     // TODO: check presence of same entitlementsRequestId?
+     // TODO: validate JWTs?
+-    Parsers::parseMinecraftEntitlements(*response, m_data->minecraftEntitlement);
++    if (Parsers::parseMinecraftEntitlements(*response, m_data->minecraftEntitlement) && m_data->minecraftEntitlement.ownsMinecraft &&
++        !APPLICATION->settings()->get("OwnsMinecraft").toBool()) {
++        APPLICATION->settings()->set("OwnsMinecraft", true);
++    }
+ 
+     emit finished(AccountTaskState::STATE_WORKING, tr("Got entitlements"));
+ }
+-- 
+2.54.1
+

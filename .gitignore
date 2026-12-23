@@ -1,0 +1,9 @@
+upstream/
+out/
+build-appimage.sh
+Containerfile
+.containerignore
+.build/
+.cache/
+dist/
+aqtinstall.log
