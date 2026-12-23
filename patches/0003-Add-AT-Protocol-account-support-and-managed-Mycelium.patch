@@ -1,0 +1,2046 @@
+From 995994317e65a377b0a1c5d2633b86c3ca63a30c Mon Sep 17 00:00:00 2001
+From: atcraft <contributors@atcraft.org>
+Date: Sun, 20 Dec 2026 04:53:37 +0000
+Subject: [PATCH 3/6] Add AT Protocol account support and managed Mycelium
+
+---
+ launcher/Application.cpp                      |  13 +
+ launcher/Application.h                        |   4 +
+ launcher/CMakeLists.txt                       |   4 +
+ launcher/java/JavaMetadata.cpp                |   4 +
+ launcher/java/JavaMetadata.h                  |   2 +-
+ launcher/minecraft/auth/AccountData.cpp       |  28 +-
+ launcher/minecraft/auth/AccountData.h         |   2 +-
+ launcher/minecraft/auth/AccountList.cpp       |   3 +
+ launcher/minecraft/auth/AuthFlow.cpp          |   2 +-
+ launcher/minecraft/auth/MinecraftAccount.cpp  |  15 +
+ launcher/minecraft/auth/MinecraftAccount.h    |   4 +-
+ launcher/minecraft/auth/MyceliumManager.cpp   | 609 ++++++++++++++++++
+ launcher/minecraft/auth/MyceliumManager.h     | 116 ++++
+ .../steps/AuthlibInjectorMetadataStep.cpp     |   5 +-
+ launcher/minecraft/launch/AutoInstallJava.cpp |   1 +
+ launcher/ui/dialogs/AtProtocolLoginDialog.cpp | 151 +++++
+ launcher/ui/dialogs/AtProtocolLoginDialog.h   |  56 ++
+ launcher/ui/dialogs/AtProtocolLoginDialog.ui  |  91 +++
+ launcher/ui/java/InstallJavaDialog.cpp        |   1 +
+ launcher/ui/pages/global/APIPage.cpp          | 193 ++++++
+ launcher/ui/pages/global/APIPage.h            |  13 +
+ launcher/ui/pages/global/APIPage.ui           | 170 +++++
+ launcher/ui/pages/global/AccountListPage.cpp  |  48 +-
+ launcher/ui/pages/global/AccountListPage.h    |   1 +
+ launcher/ui/pages/global/AccountListPage.ui   |   9 +
+ 25 files changed, 1531 insertions(+), 14 deletions(-)
+ create mode 100644 launcher/minecraft/auth/MyceliumManager.cpp
+ create mode 100644 launcher/minecraft/auth/MyceliumManager.h
+ create mode 100644 launcher/ui/dialogs/AtProtocolLoginDialog.cpp
+ create mode 100644 launcher/ui/dialogs/AtProtocolLoginDialog.h
+ create mode 100644 launcher/ui/dialogs/AtProtocolLoginDialog.ui
+
+diff --git a/launcher/Application.cpp b/launcher/Application.cpp
+index b0bceade1..84b8c8966 100644
+--- a/launcher/Application.cpp
++++ b/launcher/Application.cpp
+@@ -112,6 +112,7 @@
+ #include "MTPixmapCache.h"
+ 
+ #include <minecraft/auth/AccountList.h>
++#include "minecraft/auth/MyceliumManager.h"
+ #include "icons/IconList.h"
+ #include "net/HttpMetaCache.h"
+ 
+@@ -774,6 +775,11 @@ Application::Application(int& argc, char** argv) : QApplication(argc, argv)
+         // authlib-injector
+         m_settings->registerSetting("AuthlibInjectorVersion", "");
+ 
++        // Mycelium
++        m_settings->registerSetting("MyceliumVersion", "");
++        m_settings->registerSetting("MyceliumBlobProxy", "");
++        m_settings->registerSetting("MyceliumPlcDirectory", "");
++
+         // Native library workarounds
+         m_settings->registerSetting("UseNativeOpenAL", false);
+         m_settings->registerSetting("CustomOpenALPath", "");
+@@ -1068,6 +1074,9 @@ Application::Application(int& argc, char** argv) : QApplication(argc, argv)
+ #endif
+ 
+     connect(this, &Application::aboutToQuit, this, [this]() {
++        if (m_mycelium) {
++            m_mycelium->shutdown();
++        }
+         if (m_instances) {
+             // save any remaining instance state
+             m_instances->saveNow();
+@@ -1233,6 +1242,10 @@ Application::Application(int& argc, char** argv) : QApplication(argc, argv)
+         installEventFilter(new ToolTipFilter);
+     }
+ 
++    // Mycelium runs for the lifetime of the launcher, independent of accounts.
++    m_mycelium = std::make_unique<MyceliumManager>(m_dataPath, this);
++    m_mycelium->start();
++
+     // the setup wizard applies the selected theme itself before it is shown
+     if (!createSetupWizard()) {
+         m_themeManager->applyCurrentlySelectedTheme(true);
+diff --git a/launcher/Application.h b/launcher/Application.h
+index 0b8d939d1..6c4552117 100644
+--- a/launcher/Application.h
++++ b/launcher/Application.h
+@@ -76,6 +76,7 @@ class BaseInstance;
+ class MinecraftInstance;
+ 
+ class LogModel;
++class MyceliumManager;
+ 
+ struct MinecraftTarget;
+ class MinecraftAccount;
+@@ -136,6 +137,8 @@ class Application : public QApplication {
+ 
+     AccountList* accounts() const { return m_accounts.get(); }
+ 
++    MyceliumManager* mycelium() const { return m_mycelium.get(); }
++
+     Status status() const { return m_status; }
+ 
+     const QMap<QString, std::shared_ptr<BaseProfilerFactory>>& profilers() const { return m_profilers; }
+@@ -244,6 +247,7 @@ class Application : public QApplication {
+ 
+     std::unique_ptr<ExternalUpdater> m_updater;
+     std::unique_ptr<AccountList> m_accounts;
++    std::unique_ptr<MyceliumManager> m_mycelium;
+ 
+     std::unique_ptr<HttpMetaCache> m_metacache;
+     std::unique_ptr<Meta::Index> m_metadataIndex;
+diff --git a/launcher/CMakeLists.txt b/launcher/CMakeLists.txt
+index f5c29a136..ae966afc7 100644
+--- a/launcher/CMakeLists.txt
++++ b/launcher/CMakeLists.txt
+@@ -211,6 +211,8 @@ set(MINECRAFT_SOURCES
+     minecraft/auth/AuthStep.h
+     minecraft/auth/MinecraftAccount.cpp
+     minecraft/auth/MinecraftAccount.h
++    minecraft/auth/MyceliumManager.cpp
++    minecraft/auth/MyceliumManager.h
+     minecraft/auth/Parsers.cpp
+     minecraft/auth/Parsers.h
+ 
+@@ -1039,6 +1041,8 @@ SET(LAUNCHER_SOURCES
+     # GUI - dialogs
+     ui/dialogs/AboutDialog.cpp
+     ui/dialogs/AboutDialog.h
++    ui/dialogs/AtProtocolLoginDialog.cpp
++    ui/dialogs/AtProtocolLoginDialog.h
+     ui/dialogs/AuthlibInjectorLoginDialog.cpp
+     ui/dialogs/AuthlibInjectorLoginDialog.h
+     ui/dialogs/ProfileSelectDialog.cpp
+diff --git a/launcher/java/JavaMetadata.cpp b/launcher/java/JavaMetadata.cpp
+index bef896ff8..a5a26904f 100644
+--- a/launcher/java/JavaMetadata.cpp
++++ b/launcher/java/JavaMetadata.cpp
+@@ -33,6 +33,8 @@ DownloadType parseDownloadType(QString javaDownload)
+         return DownloadType::Manifest;
+     else if (javaDownload == "archive")
+         return DownloadType::Archive;
++    else if (javaDownload == "binary")
++        return DownloadType::Binary;
+     else
+         return DownloadType::Unknown;
+ }
+@@ -43,6 +45,8 @@ QString downloadTypeToString(DownloadType javaDownload)
+             return "manifest";
+         case DownloadType::Archive:
+             return "archive";
++        case DownloadType::Binary:
++            return "binary";
+         case DownloadType::Unknown:
+             break;
+     }
+diff --git a/launcher/java/JavaMetadata.h b/launcher/java/JavaMetadata.h
+index d648b6322..0075330d2 100644
+--- a/launcher/java/JavaMetadata.h
++++ b/launcher/java/JavaMetadata.h
+@@ -29,7 +29,7 @@
+ 
+ namespace Java {
+ 
+-enum class DownloadType { Manifest, Archive, Unknown };
++enum class DownloadType { Manifest, Archive, Binary, Unknown };
+ 
+ class Metadata : public BaseVersion {
+    public:
+diff --git a/launcher/minecraft/auth/AccountData.cpp b/launcher/minecraft/auth/AccountData.cpp
+index 425661ec9..ba9e32b58 100644
+--- a/launcher/minecraft/auth/AccountData.cpp
++++ b/launcher/minecraft/auth/AccountData.cpp
+@@ -41,6 +41,9 @@
+ #include <QJsonObject>
+ #include <QUuid>
+ 
++#include "Application.h"
++#include "minecraft/auth/MyceliumManager.h"
++
+ namespace {
+ const QString MOJANG_AUTH_BASE = QStringLiteral("https://authserver.mojang.com");
+ const QString MOJANG_SESSION_BASE = QStringLiteral("https://sessionserver.mojang.com");
+@@ -295,6 +298,8 @@ bool AccountData::resumeStateFromV3(QJsonObject data)
+         type = AccountType::MSA;
+     } else if (typeS == "AuthlibInjector") {
+         type = AccountType::AuthlibInjector;
++    } else if (typeS == "Mycelium") {
++        type = AccountType::Mycelium;
+     } else if (typeS == "Offline") {
+         type = AccountType::Offline;
+     } else {
+@@ -350,6 +355,8 @@ QJsonObject AccountData::saveState() const
+         output["type"] = "AuthlibInjector";
+         output["authlibInjectorUrl"] = customAuthlibInjectorUrl;
+         output["authlibInjectorMetadata"] = authlibInjectorMetadata;
++    } else if (type == AccountType::Mycelium) {
++        output["type"] = "Mycelium";
+     }
+ 
+     tokenToJSONV3(output, yggdrasilToken, "ygg");
+@@ -360,13 +367,13 @@ QJsonObject AccountData::saveState() const
+ 
+ bool AccountData::usesCustomApiServers() const
+ {
+-    return type == AccountType::AuthlibInjector;
++    return type == AccountType::AuthlibInjector || type == AccountType::Mycelium;
+ }
+ 
+ QString AccountData::authServerUrl() const
+ {
+     if (usesCustomApiServers()) {
+-        return customAuthlibInjectorUrl + "/authserver";
++        return authlibInjectorUrl() + "/authserver";
+     }
+     return MOJANG_AUTH_BASE;
+ }
+@@ -374,14 +381,21 @@ QString AccountData::authServerUrl() const
+ QString AccountData::sessionServerUrl() const
+ {
+     if (usesCustomApiServers()) {
+-        return customAuthlibInjectorUrl + "/sessionserver";
++        return authlibInjectorUrl() + "/sessionserver";
+     }
+     return MOJANG_SESSION_BASE;
+ }
+ 
+ QString AccountData::authlibInjectorUrl() const
+ {
+-    if (usesCustomApiServers()) {
++    if (type == AccountType::Mycelium) {
++        auto* application = APPLICATION_DYN;
++        if (!application || !application->mycelium()) {
++            return {};
++        }
++        return application->mycelium()->endpoint();
++    }
++    if (type == AccountType::AuthlibInjector) {
+         return customAuthlibInjectorUrl;
+     }
+     return QString();
+@@ -402,7 +416,7 @@ QString AccountData::accessToken() const
+ 
+ QString AccountData::clientToken() const
+ {
+-    if (type != AccountType::AuthlibInjector) {
++    if (type != AccountType::AuthlibInjector && type != AccountType::Mycelium) {
+         return QString();
+     }
+     return yggdrasilToken.extra["clientToken"].toString();
+@@ -410,7 +424,7 @@ QString AccountData::clientToken() const
+ 
+ void AccountData::setClientToken(const QString& clientToken)
+ {
+-    if (type != AccountType::AuthlibInjector) {
++    if (type != AccountType::AuthlibInjector && type != AccountType::Mycelium) {
+         return;
+     }
+     yggdrasilToken.extra["clientToken"] = clientToken;
+@@ -426,7 +440,7 @@ void AccountData::generateClientTokenIfMissing()
+ 
+ void AccountData::invalidateClientToken()
+ {
+-    if (type != AccountType::AuthlibInjector) {
++    if (type != AccountType::AuthlibInjector && type != AccountType::Mycelium) {
+         return;
+     }
+     yggdrasilToken.extra["clientToken"] = QUuid::createUuid().toString(QUuid::Id128);
+diff --git a/launcher/minecraft/auth/AccountData.h b/launcher/minecraft/auth/AccountData.h
+index 0ba1f2761..4d7904885 100644
+--- a/launcher/minecraft/auth/AccountData.h
++++ b/launcher/minecraft/auth/AccountData.h
+@@ -89,7 +89,7 @@ struct MinecraftProfile {
+     Validity validity = Validity::None;
+ };
+ 
+-enum class AccountType { MSA, AuthlibInjector, Offline };
++enum class AccountType { MSA, AuthlibInjector, Mycelium, Offline };
+ 
+ enum class AccountState { Unchecked, Offline, Working, Online, Disabled, Errored, Expired, Gone };
+ 
+diff --git a/launcher/minecraft/auth/AccountList.cpp b/launcher/minecraft/auth/AccountList.cpp
+index af777d5e0..63e9517f5 100644
+--- a/launcher/minecraft/auth/AccountList.cpp
++++ b/launcher/minecraft/auth/AccountList.cpp
+@@ -335,6 +335,9 @@ QVariant AccountList::data(const QModelIndex& index, int role) const
+                         case AccountType::AuthlibInjector: {
+                             return tr("authlib-injector", "Account type");
+                         }
++                        case AccountType::Mycelium: {
++                            return tr("AT Protocol", "Account type");
++                        }
+                         case AccountType::Offline: {
+                             return tr("Offline", "Account type");
+                         }
+diff --git a/launcher/minecraft/auth/AuthFlow.cpp b/launcher/minecraft/auth/AuthFlow.cpp
+index b087ecd06..9d7a8ed06 100644
+--- a/launcher/minecraft/auth/AuthFlow.cpp
++++ b/launcher/minecraft/auth/AuthFlow.cpp
+@@ -40,7 +40,7 @@ AuthFlow::AuthFlow(AccountData* data, Action action, std::optional<QString> pass
+         m_steps.append(makeShared<EntitlementsStep>(m_data));
+         m_steps.append(makeShared<MinecraftProfileStep>(m_data));
+         m_steps.append(makeShared<GetSkinStep>(m_data));
+-    } else if (data->type == AccountType::AuthlibInjector) {
++    } else if (data->type == AccountType::AuthlibInjector || data->type == AccountType::Mycelium) {
+         m_steps.append(makeShared<YggdrasilStep>(m_data, password));
+         m_steps.append(makeShared<YggdrasilMinecraftProfileStep>(m_data));
+         m_steps.append(makeShared<AuthlibInjectorMetadataStep>(m_data));
+diff --git a/launcher/minecraft/auth/MinecraftAccount.cpp b/launcher/minecraft/auth/MinecraftAccount.cpp
+index 3f43598d1..86deee527 100644
+--- a/launcher/minecraft/auth/MinecraftAccount.cpp
++++ b/launcher/minecraft/auth/MinecraftAccount.cpp
+@@ -82,6 +82,18 @@ MinecraftAccountPtr MinecraftAccount::createFromUsernameAuthlibInjector(const QS
+     return account;
+ }
+ 
++MinecraftAccountPtr MinecraftAccount::createMycelium(const QString& username)
++{
++    auto account = makeShared<MinecraftAccount>();
++    account->data.type = AccountType::Mycelium;
++    account->data.yggdrasilToken.extra["userName"] = username;
++    account->data.yggdrasilToken.extra["clientToken"] = QUuid::createUuid().toString(QUuid::Id128);
++    account->data.minecraftEntitlement.ownsMinecraft = true;
++    account->data.minecraftEntitlement.canPlayMinecraft = true;
++    account->data.minecraftEntitlement.validity = Validity::Certain;
++    return account;
++}
++
+ MinecraftAccountPtr MinecraftAccount::createBlankMSA()
+ {
+     MinecraftAccountPtr account(new MinecraftAccount());
+@@ -231,6 +243,9 @@ bool MinecraftAccount::shouldRefresh() const
+     if (isInUse()) {
+         return false;
+     }
++    if (data.type == AccountType::Mycelium && data.authlibInjectorUrl().isEmpty()) {
++        return false;
++    }
+     if (data.type == AccountType::AuthlibInjector && data.authlibInjectorMetadata == "") {
+         return true;
+     }
+diff --git a/launcher/minecraft/auth/MinecraftAccount.h b/launcher/minecraft/auth/MinecraftAccount.h
+index 4091d84f1..99aeef8ad 100644
+--- a/launcher/minecraft/auth/MinecraftAccount.h
++++ b/launcher/minecraft/auth/MinecraftAccount.h
+@@ -86,6 +86,7 @@ class MinecraftAccount : public QObject, public Usable {
+     explicit MinecraftAccount(QObject* parent = 0);
+ 
+     static MinecraftAccountPtr createFromUsernameAuthlibInjector(const QString& username, const QString& authlibInjectorUrl);
++    static MinecraftAccountPtr createMycelium(const QString& username);
+ 
+     static MinecraftAccountPtr createBlankMSA();
+ 
+@@ -127,7 +128,8 @@ class MinecraftAccount : public QObject, public Usable {
+     QString typeString() const
+     {
+         switch (data.type) {
+-            case AccountType::AuthlibInjector: {
++            case AccountType::AuthlibInjector:
++            case AccountType::Mycelium: {
+                 // This typeString gets passed to Minecraft; Yggdrasil accounts
+                 // should use the "msa" type since "mojang" breaks
+                 // enforce-secure-profile on recent versions.
+diff --git a/launcher/minecraft/auth/MyceliumManager.cpp b/launcher/minecraft/auth/MyceliumManager.cpp
+new file mode 100644
+index 000000000..0262986c6
+--- /dev/null
++++ b/launcher/minecraft/auth/MyceliumManager.cpp
+@@ -0,0 +1,609 @@
++// SPDX-License-Identifier: GPL-3.0-only
++/*
++ *  Prism Launcher - Minecraft Launcher
++ *
++ *  This program is free software: you can redistribute it and/or modify
++ *  it under the terms of the GNU General Public License as published by
++ *  the Free Software Foundation, version 3.
++ *
++ *  This program is distributed in the hope that it will be useful,
++ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
++ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ *  GNU General Public License for more details.
++ *
++ *  You should have received a copy of the GNU General Public License
++ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++
++#include "MyceliumManager.h"
++
++#include <utility>
++
++#include <QDateTime>
++#include <QDebug>
++#include <QFile>
++#include <QFileInfo>
++#include <QJsonDocument>
++#include <QJsonObject>
++#include <QRegularExpression>
++#include <QSaveFile>
++#include <QStringList>
++#include <QUrl>
++
++#ifdef Q_OS_LINUX
++#include <csignal>
++#include <sys/prctl.h>
++#endif
++
++#include "Application.h"
++#include "FileSystem.h"
++#include "Json.h"
++#include "SysInfo.h"
++#include "minecraft/auth/AccountList.h"
++#include "meta/Index.h"
++#include "net/Request.h"
++#include "tasks/SequentialTask.h"
++
++namespace {
++const QString MYCELIUM_UID = QStringLiteral("org.atcraft.mycelium");
++const QString MYCELIUM_LOG_BASE = QStringLiteral("mycelium-%0.log");
++
++QString myceliumBinaryName()
++{
++#ifdef Q_OS_WIN
++    return QStringLiteral("mycelium.exe");
++#else
++    return QStringLiteral("mycelium");
++#endif
++}
++}  // namespace
++
++MyceliumManager::MyceliumManager(const QString& dataRoot, QObject* parent) : QObject(parent)
++{
++    m_baseDir = FS::PathCombine(dataRoot, "mycelium");
++    m_dataDir = FS::PathCombine(m_baseDir, "data");
++    m_logPath = FS::PathCombine(m_baseDir, "logs", MYCELIUM_LOG_BASE.arg(0));
++    m_installedMetadataPath = FS::PathCombine(m_baseDir, "installed.json");
++    m_statusText = tr("Stopped");
++
++    m_process = new QProcess(this);
++    m_process->setProcessChannelMode(QProcess::SeparateChannels);
++#ifdef Q_OS_LINUX
++    // Make sure the daemon cannot outlive the launcher if the launcher is killed.
++    m_process->setChildProcessModifier([]() { ::prctl(PR_SET_PDEATHSIG, SIGTERM); });
++#endif
++    connect(m_process, &QProcess::errorOccurred, this, &MyceliumManager::onProcessError);
++    connect(m_process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, &MyceliumManager::onProcessFinished);
++    connect(m_process, &QProcess::readyReadStandardOutput, this, &MyceliumManager::onProcessReadyReadStandardOutput);
++}
++
++MyceliumManager::~MyceliumManager()
++{
++    shutdown();
++}
++
++void MyceliumManager::addAccount(const QString& identifier, const QString& appPassword, RpcCallback callback)
++{
++    QJsonObject params;
++    params.insert(QStringLiteral("identifier"), identifier);
++    params.insert(QStringLiteral("appPassword"), appPassword);
++    sendRpc(QStringLiteral("account.add"), params, std::move(callback));
++}
++
++void MyceliumManager::removeAccount(const QString& uuid, RpcCallback callback)
++{
++    QJsonObject params;
++    params.insert(QStringLiteral("uuid"), uuid);
++    sendRpc(QStringLiteral("account.remove"), params, std::move(callback));
++}
++
++void MyceliumManager::sendRpc(const QString& method, const QJsonObject& params, RpcCallback callback)
++{
++    if (m_state != State::Running) {
++        callback(QJsonObject{}, tr("Mycelium is not running."));
++        return;
++    }
++
++    const int id = m_nextRequestId++;
++    m_pendingRequests.insert(id, std::move(callback));
++
++    QJsonObject request;
++    request.insert(QStringLiteral("jsonrpc"), QStringLiteral("2.0"));
++    request.insert(QStringLiteral("id"), id);
++    request.insert(QStringLiteral("method"), method);
++    request.insert(QStringLiteral("params"), params);
++
++    QByteArray line = QJsonDocument(request).toJson(QJsonDocument::Compact);
++    line.append('\n');
++    m_process->write(line);
++}
++
++void MyceliumManager::failPendingRequests(const QString& message)
++{
++    const auto pending = std::exchange(m_pendingRequests, QHash<int, RpcCallback>());
++    for (const auto& callback : pending) {
++        callback(QJsonObject{}, message);
++    }
++}
++
++void MyceliumManager::start()
++{
++    startInternal(false);
++}
++
++void MyceliumManager::restart()
++{
++    stopProcess();
++    startInternal(true);
++}
++
++void MyceliumManager::shutdown()
++{
++    cancelPendingTask();
++    stopProcess();
++    m_endpoint.clear();
++}
++
++void MyceliumManager::startInternal(bool refreshMetadata)
++{
++    rotateLog();
++    cancelPendingTask();
++    m_endpoint.clear();
++
++    if (tryUseInstalledBinary()) {
++        if (!refreshMetadata) {
++            startProcess();
++            return;
++        }
++    } else {
++        m_installedVersion.clear();
++        m_binaryPath.clear();
++    }
++
++    fetchMetadata();
++}
++
++void MyceliumManager::fetchMetadata()
++{
++    setState(State::Downloading, tr("Checking metadata..."));
++
++    auto* index = APPLICATION->metadataIndex();
++    auto versionList = index->get(MYCELIUM_UID);
++
++    auto task = makeShared<SequentialTask>(tr("Load Mycelium metadata"));
++    task->addTask(index->loadTask(Net::Mode::Online, true));
++    task->addTask(versionList->loadTask(Net::Mode::Online, true));
++
++    m_task = task;
++    connect(task.get(), &Task::failed, this, [this](const QString& reason) {
++        if (isUsableBinary(m_binaryPath)) {
++            appendLogLine(tr("Failed to load metadata: %1; using installed version %2").arg(reason, m_installedVersion));
++            startProcess();
++            return;
++        }
++        setError(tr("Failed to load metadata: %1").arg(reason));
++    });
++    connect(task.get(), &Task::succeeded, this, [this, versionList]() {
++        m_task.reset();
++        onMetadataLoaded(versionList);
++    });
++    task->start();
++}
++
++void MyceliumManager::onMetadataLoaded(Meta::VersionList::Ptr versionList)
++{
++    Meta::Version::Ptr recommended;
++    Meta::Version::Ptr preferred;
++
++    const auto preferredDescriptor = APPLICATION->settings()->get("MyceliumVersion").toString();
++
++    for (const auto& version : versionList->versions()) {
++        if (!recommended && version->isRecommended()) {
++            recommended = version;
++        }
++        if (!preferredDescriptor.isEmpty() && version->descriptor() == preferredDescriptor) {
++            preferred = version;
++        }
++    }
++
++    auto selected = preferred ? preferred : recommended;
++    if (!selected) {
++        selected = versionList->getLatest(true);
++    }
++    if (!selected) {
++        selected = versionList->getLatest(false);
++    }
++    if (!selected) {
++        setError(tr("No versions were found in the metadata."));
++        return;
++    }
++
++    const QString versionString = selected->version();
++    if (!isSafeVersionString(versionString)) {
++        setError(tr("Invalid version '%1' in metadata.").arg(versionString));
++        return;
++    }
++
++    if (selected->version() == m_installedVersion && isUsableBinary(m_binaryPath)) {
++        startProcess();
++        return;
++    }
++
++    if (selected->isLoaded()) {
++        onVersionLoaded(selected);
++        return;
++    }
++
++    auto task = selected->loadTask(Net::Mode::Online, true);
++    m_task = task;
++    connect(task.get(), &Task::failed, this, [this, versionString](const QString& reason) {
++        setError(tr("Failed to load version %1 metadata: %2").arg(versionString, reason));
++    });
++    connect(task.get(), &Task::succeeded, this, [this, selected]() {
++        m_task.reset();
++        onVersionLoaded(selected);
++    });
++    task->start();
++}
++
++void MyceliumManager::onVersionLoaded(Meta::Version::Ptr version)
++{
++    if (!version->isLoaded() || !version->data()) {
++        setError(tr("Failed to parse version metadata."));
++        return;
++    }
++
++    const QString platform = SysInfo::getSupportedJavaArchitecture();
++    if (platform.isEmpty()) {
++        setError(tr("Not supported on this platform."));
++        return;
++    }
++
++    Java::MetadataPtr selectedRuntime;
++    for (const auto& runtime : version->data()->runtimes) {
++        if (runtime->runtimeOS == platform && runtime->downloadType == Java::DownloadType::Binary) {
++            selectedRuntime = runtime;
++            break;
++        }
++    }
++
++    if (!selectedRuntime) {
++        setError(tr("No compatible runtime found for %1.").arg(platform));
++        return;
++    }
++
++    downloadRuntime(version->version(), platform, selectedRuntime);
++}
++
++void MyceliumManager::downloadRuntime(const QString& version, const QString& platform, Java::MetadataPtr runtime)
++{
++    const QUrl url(runtime->url);
++    if (!url.isValid() || url.scheme() != QLatin1String("https")) {
++        setError(tr("Runtime %1 has an invalid or insecure download URL.").arg(runtime->name()));
++        return;
++    }
++
++    const QString finalPath = binaryPathForVersion(version);
++    if (!FS::ensureFilePathExists(finalPath)) {
++        setError(tr("Could not create installation directory for %1.").arg(finalPath));
++        return;
++    }
++
++    const QString tempPath = finalPath + QStringLiteral(".download");
++    QFile::remove(tempPath);
++    m_downloadTempPath = tempPath;
++
++    auto request = Net::Request::makeFile(url, tempPath);
++
++    setState(State::Downloading, tr("Downloading %1...").arg(version));
++    m_task = request;
++    connect(request.get(), &Task::progress, this, [this, version](qint64 received, qint64 total) {
++        if (total > 0) {
++            const int percent = static_cast<int>((received * 100) / total);
++            setState(State::Downloading, tr("Downloading %1... (%2%)").arg(version).arg(percent));
++        } else {
++            setState(State::Downloading, tr("Downloading %1...").arg(version));
++        }
++    });
++    connect(request.get(), &Task::failed, this, [this](const QString& reason) { setError(tr("Failed to download: %1").arg(reason)); });
++    connect(request.get(), &Task::succeeded, this, [this, version, platform, finalPath, tempPath]() {
++        m_task.reset();
++        onDownloadFinished(version, platform, finalPath, tempPath);
++    });
++    request->start();
++}
++
++void MyceliumManager::onDownloadFinished(const QString& version, const QString& platform, const QString& finalPath, const QString& tempPath)
++{
++#ifndef Q_OS_WIN
++    const QFileDevice::Permissions permissions = QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner |
++                                                 QFileDevice::ReadGroup | QFileDevice::ExeGroup | QFileDevice::ReadOther |
++                                                 QFileDevice::ExeOther;
++    if (!QFile::setPermissions(tempPath, permissions)) {
++        cleanupTempDownload();
++        setError(tr("Failed to make binary executable: %1").arg(tempPath));
++        return;
++    }
++#endif
++
++    QFile::remove(finalPath);
++    QFile downloadedFile(tempPath);
++    if (!downloadedFile.rename(finalPath)) {
++        const QString error = downloadedFile.errorString();
++        cleanupTempDownload();
++        setError(tr("Failed to move downloaded binary into place: %1").arg(error));
++        return;
++    }
++    m_downloadTempPath.clear();
++
++    m_installedVersion = version;
++    m_binaryPath = finalPath;
++    writeInstalledMetadata(version, platform);
++    appendLogLine(tr("Installed Mycelium %1 for %2 at %3").arg(version, platform, finalPath));
++    startProcess();
++}
++
++bool MyceliumManager::tryUseInstalledBinary()
++{
++    const QString platform = SysInfo::getSupportedJavaArchitecture();
++    if (platform.isEmpty() || !QFileInfo::exists(m_installedMetadataPath)) {
++        return false;
++    }
++
++    auto installed = Json::requireObject(m_installedMetadataPath, "Mycelium install metadata");
++    if (!installed || installed->value("runtimeOS").toString() != platform) {
++        return false;
++    }
++
++    const QString version = installed->value("version").toString();
++    const QString path = binaryPathForVersion(version);
++    if (!isUsableBinary(path)) {
++        return false;
++    }
++
++    m_installedVersion = version;
++    m_binaryPath = path;
++    return true;
++}
++
++void MyceliumManager::writeInstalledMetadata(const QString& version, const QString& platform)
++{
++    QJsonObject metadata;
++    metadata.insert("version", version);
++    metadata.insert("runtimeOS", platform);
++
++    QSaveFile file(m_installedMetadataPath);
++    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
++        qWarning() << "Mycelium: could not save install metadata:" << file.errorString();
++        return;
++    }
++    file.write(QJsonDocument(metadata).toJson(QJsonDocument::Indented));
++    file.commit();
++}
++
++void MyceliumManager::startProcess()
++{
++    if (!isUsableBinary(m_binaryPath)) {
++        m_binaryPath.clear();
++        setError(tr("Installed binary is missing or not executable."));
++        return;
++    }
++    if (!FS::ensureFolderPathExists(m_dataDir) || !FS::ensureFilePathExists(m_logPath)) {
++        setError(tr("Could not create data or log directory."));
++        return;
++    }
++
++    m_endpoint.clear();
++    m_stdoutBuffer.clear();
++
++    m_process->setProgram(m_binaryPath);
++    QStringList arguments = { QStringLiteral("--stdio"), QStringLiteral("--listen"), QStringLiteral("127.0.0.1:0"),
++                              QStringLiteral("--data-dir"), m_dataDir };
++    const QString blobProxy = APPLICATION->settings()->get("MyceliumBlobProxy").toString();
++    if (!blobProxy.isEmpty()) {
++        arguments << QStringLiteral("--blob-proxy") << blobProxy;
++    }
++    const QString plcDirectory = APPLICATION->settings()->get("MyceliumPlcDirectory").toString();
++    if (!plcDirectory.isEmpty()) {
++        arguments << QStringLiteral("--plc-directory") << plcDirectory;
++    }
++    m_process->setArguments(arguments);
++    m_process->setWorkingDirectory(m_dataDir);
++    m_process->setStandardErrorFile(m_logPath, QIODevice::Append);
++
++    m_stopping = false;
++    appendLogLine(tr("Starting Mycelium %1 (%2) with %3").arg(m_installedVersion, m_binaryPath, arguments.join(QLatin1Char(' '))));
++    setState(State::Starting, tr("Starting %1...").arg(m_installedVersion));
++    m_process->start();
++}
++
++void MyceliumManager::stopProcess()
++{
++    m_stopping = true;
++    if (m_process->state() == QProcess::NotRunning) {
++        return;
++    }
++
++    failPendingRequests(tr("Mycelium stopped."));
++    appendLogLine(tr("Stopping Mycelium"));
++    m_process->closeWriteChannel();
++    if (!m_process->waitForFinished(2000)) {
++        m_process->terminate();
++        if (!m_process->waitForFinished(2000)) {
++            m_process->kill();
++            m_process->waitForFinished(1000);
++        }
++    }
++}
++
++void MyceliumManager::onProcessError(QProcess::ProcessError error)
++{
++    if (m_stopping || error != QProcess::FailedToStart) {
++        return;
++    }
++    setError(tr("Failed to start Mycelium: %1. See log: %2").arg(m_process->errorString(), m_logPath));
++}
++
++void MyceliumManager::onProcessFinished(int exitCode, QProcess::ExitStatus exitStatus)
++{
++    Q_UNUSED(exitStatus);
++    if (m_stopping || m_state == State::Error) {
++        return;
++    }
++    setError(tr("Mycelium exited (exit code %1). See log: %2").arg(exitCode).arg(m_logPath));
++}
++
++void MyceliumManager::onProcessReadyReadStandardOutput()
++{
++    m_stdoutBuffer.append(m_process->readAllStandardOutput());
++    int newline = -1;
++    while ((newline = m_stdoutBuffer.indexOf('\n')) >= 0) {
++        const QByteArray line = m_stdoutBuffer.left(newline).trimmed();
++        m_stdoutBuffer.remove(0, newline + 1);
++        if (!line.isEmpty()) {
++            handleStdoutLine(line);
++        }
++    }
++}
++
++void MyceliumManager::handleStdoutLine(const QByteArray& line)
++{
++    const QJsonDocument document = QJsonDocument::fromJson(line);
++    if (!document.isObject()) {
++        return;
++    }
++
++    const QJsonObject message = document.object();
++    if (message.value(QStringLiteral("method")).toString() == QLatin1String("listening")) {
++        const QJsonObject params = message.value(QStringLiteral("params")).toObject();
++        handleListening(params.value(QStringLiteral("address")).toString());
++        return;
++    }
++    if (message.contains(QStringLiteral("id"))) {
++        handleRpcResponse(message);
++    }
++}
++
++void MyceliumManager::handleRpcResponse(const QJsonObject& message)
++{
++    const int id = message.value(QStringLiteral("id")).toInt();
++    auto it = m_pendingRequests.find(id);
++    if (it == m_pendingRequests.end()) {
++        return;
++    }
++
++    const RpcCallback callback = it.value();
++    m_pendingRequests.erase(it);
++
++    if (message.contains(QStringLiteral("error"))) {
++        const QJsonObject error = message.value(QStringLiteral("error")).toObject();
++        callback(QJsonObject{}, error.value(QStringLiteral("message")).toString());
++        return;
++    }
++
++    callback(message.value(QStringLiteral("result")).toObject(), QString());
++}
++
++void MyceliumManager::handleListening(const QString& address)
++{
++    if (m_stopping) {
++        return;
++    }
++
++    m_endpoint = QStringLiteral("http://") + address;
++    appendLogLine(tr("Mycelium listening at %1").arg(m_endpoint));
++    qInfo() << "Mycelium listening at" << m_endpoint << "version" << m_installedVersion;
++    setState(State::Running, tr("Running %1 at %2").arg(m_installedVersion, m_endpoint));
++
++    if (!APPLICATION->accounts()->isActive()) {
++        APPLICATION->accounts()->fillQueue();
++    }
++}
++
++void MyceliumManager::setState(State state, const QString& status)
++{
++    m_state = state;
++    m_statusText = status;
++    emit statusChanged();
++}
++
++void MyceliumManager::setError(const QString& message)
++{
++    cancelPendingTask();
++    failPendingRequests(message);
++    m_endpoint.clear();
++    qWarning() << "Mycelium error:" << message;
++    setState(State::Error, tr("Error: %1").arg(message));
++}
++
++void MyceliumManager::cancelPendingTask()
++{
++    if (m_task) {
++        Task::Ptr task = m_task;
++        m_task.reset();
++        disconnect(task.get(), nullptr, this, nullptr);
++        if (task->isRunning()) {
++            task->abort();
++        }
++    }
++    cleanupTempDownload();
++}
++
++void MyceliumManager::cleanupTempDownload()
++{
++    if (!m_downloadTempPath.isEmpty()) {
++        QFile::remove(m_downloadTempPath);
++        m_downloadTempPath.clear();
++    }
++}
++
++QString MyceliumManager::binaryPathForVersion(const QString& version) const
++{
++    const QString versionDir = FS::PathCombine(m_baseDir, "bin", version);
++    return FS::PathCombine(versionDir, myceliumBinaryName());
++}
++
++bool MyceliumManager::isUsableBinary(const QString& path) const
++{
++    if (path.isEmpty()) {
++        return false;
++    }
++    const QFileInfo info(path);
++    if (!info.exists() || !info.isFile() || info.size() <= 0) {
++        return false;
++    }
++#ifndef Q_OS_WIN
++    if (!info.isExecutable()) {
++        return false;
++    }
++#endif
++    return true;
++}
++
++void MyceliumManager::rotateLog()
++{
++    // Copied from Prism Launcher's Application.cpp log rotation.
++    const QString logBase = FS::PathCombine(m_baseDir, "logs", MYCELIUM_LOG_BASE);
++    if (FS::ensureFolderPathExists(FS::PathCombine(m_baseDir, "logs"))) {
++        for (auto i = 4; i > 0; i--) {
++            FS::move(logBase.arg(i - 1), logBase.arg(i));
++        }
++    }
++}
++
++void MyceliumManager::appendLogLine(const QString& line)
++{
++    FS::ensureFilePathExists(m_logPath);
++    QFile logFile(m_logPath);
++    if (!logFile.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
++        qWarning() << "Mycelium: could not append to log" << m_logPath << logFile.errorString();
++        return;
++    }
++    logFile.write(QStringLiteral("[%1] %2\n").arg(QDateTime::currentDateTimeUtc().toString(Qt::ISODate), line).toUtf8());
++}
++
++bool MyceliumManager::isSafeVersionString(const QString& version)
++{
++    static const QRegularExpression validVersion(QRegularExpression::anchoredPattern(QStringLiteral("[A-Za-z0-9][A-Za-z0-9._+-]*")));
++    return validVersion.match(version).hasMatch();
++}
+diff --git a/launcher/minecraft/auth/MyceliumManager.h b/launcher/minecraft/auth/MyceliumManager.h
+new file mode 100644
+index 000000000..4b2b21985
+--- /dev/null
++++ b/launcher/minecraft/auth/MyceliumManager.h
+@@ -0,0 +1,116 @@
++// SPDX-License-Identifier: GPL-3.0-only
++/*
++ *  Prism Launcher - Minecraft Launcher
++ *
++ *  This program is free software: you can redistribute it and/or modify
++ *  it under the terms of the GNU General Public License as published by
++ *  the Free Software Foundation, version 3.
++ *
++ *  This program is distributed in the hope that it will be useful,
++ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
++ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ *  GNU General Public License for more details.
++ *
++ *  You should have received a copy of the GNU General Public License
++ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++
++#pragma once
++
++#include <QByteArray>
++#include <QHash>
++#include <QJsonObject>
++#include <QObject>
++#include <QProcess>
++#include <QString>
++
++#include <functional>
++
++#include "java/JavaMetadata.h"
++#include "meta/VersionList.h"
++#include "tasks/Task.h"
++
++/*!
++ * Downloads, installs and runs the Mycelium daemon for the lifetime of the launcher.
++ *
++ * The manager is independent of accounts and game launches. It checks for a
++ * usable installed binary on startup and otherwise resolves the recommended
++ * version and runtime from the metadata server through Prism's Meta machinery.
++ */
++class MyceliumManager : public QObject {
++    Q_OBJECT
++   public:
++    enum class State { Stopped, Downloading, Starting, Running, Error };
++
++    explicit MyceliumManager(const QString& dataRoot, QObject* parent = nullptr);
++    ~MyceliumManager() override;
++
++    using RpcCallback = std::function<void(const QJsonObject& result, const QString& error)>;
++    void addAccount(const QString& identifier, const QString& appPassword, RpcCallback callback);
++    void removeAccount(const QString& uuid, RpcCallback callback);
++
++    State state() const { return m_state; }
++    QString statusText() const { return m_statusText; }
++    QString endpoint() const { return m_endpoint; }
++    QString dataDir() const { return m_dataDir; }
++    QString logPath() const { return m_logPath; }
++
++   public slots:
++    void start();
++    void restart();
++    void shutdown();
++
++   signals:
++    void statusChanged();
++
++   private:
++    void startInternal(bool refreshMetadata);
++    void fetchMetadata();
++    void onMetadataLoaded(Meta::VersionList::Ptr versionList);
++    void onVersionLoaded(Meta::Version::Ptr version);
++    void downloadRuntime(const QString& version, const QString& platform, Java::MetadataPtr runtime);
++    void onDownloadFinished(const QString& version, const QString& platform, const QString& finalPath, const QString& tempPath);
++    bool tryUseInstalledBinary();
++    void writeInstalledMetadata(const QString& version, const QString& platform);
++
++    void startProcess();
++    void stopProcess();
++    void onProcessError(QProcess::ProcessError error);
++    void onProcessFinished(int exitCode, QProcess::ExitStatus exitStatus);
++    void onProcessReadyReadStandardOutput();
++    void handleStdoutLine(const QByteArray& line);
++    void handleListening(const QString& address);
++    void handleRpcResponse(const QJsonObject& message);
++    void sendRpc(const QString& method, const QJsonObject& params, RpcCallback callback);
++    void failPendingRequests(const QString& message);
++
++    void setState(State state, const QString& status);
++    void setError(const QString& message);
++    void cancelPendingTask();
++    void cleanupTempDownload();
++
++    QString binaryPathForVersion(const QString& version) const;
++    bool isUsableBinary(const QString& path) const;
++    void appendLogLine(const QString& line);
++    void rotateLog();
++
++    static bool isSafeVersionString(const QString& version);
++
++   private:
++    State m_state = State::Stopped;
++    QString m_statusText;
++    QString m_installedVersion;
++    QString m_endpoint;
++    QString m_binaryPath;
++    QString m_baseDir;
++    QString m_dataDir;
++    QString m_logPath;
++    QString m_installedMetadataPath;
++    QString m_downloadTempPath;
++    QByteArray m_stdoutBuffer;
++    QHash<int, RpcCallback> m_pendingRequests;
++    int m_nextRequestId = 1;
++    QProcess* m_process = nullptr;
++    Task::Ptr m_task;
++    bool m_stopping = false;
++};
+diff --git a/launcher/minecraft/auth/steps/AuthlibInjectorMetadataStep.cpp b/launcher/minecraft/auth/steps/AuthlibInjectorMetadataStep.cpp
+index 5504559a5..09070ab90 100644
+--- a/launcher/minecraft/auth/steps/AuthlibInjectorMetadataStep.cpp
++++ b/launcher/minecraft/auth/steps/AuthlibInjectorMetadataStep.cpp
+@@ -38,12 +38,13 @@ QString AuthlibInjectorMetadataStep::describe()
+ 
+ void AuthlibInjectorMetadataStep::perform()
+ {
+-    if (m_data->customAuthlibInjectorUrl == "") {
++    const QString injectorUrl = m_data->authlibInjectorUrl();
++    if (injectorUrl.isEmpty()) {
+         emit finished(AccountTaskState::STATE_WORKING, tr("Account has no authlib-injector URL."));
+         return;
+     }
+ 
+-    QUrl url{ m_data->customAuthlibInjectorUrl };
++    QUrl url{ injectorUrl };
+ 
+     auto req = Net::Request::makeCustomRequest({ .url = url });
+ 
+diff --git a/launcher/minecraft/launch/AutoInstallJava.cpp b/launcher/minecraft/launch/AutoInstallJava.cpp
+index 7a42c6155..f35b7b13d 100644
+--- a/launcher/minecraft/launch/AutoInstallJava.cpp
++++ b/launcher/minecraft/launch/AutoInstallJava.cpp
+@@ -189,6 +189,7 @@ void AutoInstallJava::downloadJava(Meta::Version::Ptr version, QString javaName)
+                 case Java::DownloadType::Archive:
+                     m_current_task = makeShared<Java::ArchiveDownloadTask>(java->url, finalPath, java->checksumType, java->checksumHash);
+                     break;
++                case Java::DownloadType::Binary:
+                 case Java::DownloadType::Unknown:
+                     deletePath();
+                     emitFailed(tr("Could not determine Java download type!"));
+diff --git a/launcher/ui/dialogs/AtProtocolLoginDialog.cpp b/launcher/ui/dialogs/AtProtocolLoginDialog.cpp
+new file mode 100644
+index 000000000..e2fb500c5
+--- /dev/null
++++ b/launcher/ui/dialogs/AtProtocolLoginDialog.cpp
+@@ -0,0 +1,151 @@
++// SPDX-License-Identifier: GPL-3.0-only
++/*
++ *  Prism Launcher - Minecraft Launcher
++ *
++ *  This program is free software: you can redistribute it and/or modify
++ *  it under the terms of the GNU General Public License as published by
++ *  the Free Software Foundation, version 3.
++ *
++ *  This program is distributed in the hope that it will be useful,
++ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
++ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ *  GNU General Public License for more details.
++ *
++ *  You should have received a copy of the GNU General Public License
++ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++
++#include "AtProtocolLoginDialog.h"
++#include "ui_AtProtocolLoginDialog.h"
++
++#include <QDialogButtonBox>
++#include <QPointer>
++#include <QPushButton>
++
++#include "Application.h"
++#include "minecraft/auth/MyceliumManager.h"
++
++AtProtocolLoginDialog::AtProtocolLoginDialog(QWidget* parent) : QDialog(parent), ui(new Ui::AtProtocolLoginDialog)
++{
++    ui->setupUi(this);
++    setFixedWidth(400);
++    ui->handleTextBox->setFocus();
++    ui->loadingLabel->setVisible(false);
++    ui->errorMessage->setVisible(false);
++    ui->buttonBox->button(QDialogButtonBox::Ok)->setEnabled(false);
++    ui->buttonBox->button(QDialogButtonBox::Cancel)->setText(tr("Cancel"));
++    ui->buttonBox->button(QDialogButtonBox::Ok)->setText(tr("OK"));
++
++    connect(ui->buttonBox, &QDialogButtonBox::accepted, this, [this] { accept(); });
++    connect(ui->buttonBox, &QDialogButtonBox::rejected, this, &QDialog::reject);
++}
++
++AtProtocolLoginDialog::~AtProtocolLoginDialog()
++{
++    delete ui;
++}
++
++void AtProtocolLoginDialog::setUserInputsEnabled(bool enable)
++{
++    ui->handleTextBox->setEnabled(enable);
++    ui->appPasswordTextBox->setEnabled(enable);
++    ui->buttonBox->setEnabled(enable);
++    if (enable) {
++        updateAcceptAllowed();
++    }
++}
++
++void AtProtocolLoginDialog::updateAcceptAllowed()
++{
++    const bool allowed = !ui->handleTextBox->text().trimmed().isEmpty() && !ui->appPasswordTextBox->text().isEmpty();
++    ui->buttonBox->button(QDialogButtonBox::Ok)->setEnabled(allowed);
++}
++
++void AtProtocolLoginDialog::on_handleTextBox_textEdited(const QString&)
++{
++    updateAcceptAllowed();
++}
++
++void AtProtocolLoginDialog::on_appPasswordTextBox_textEdited(const QString&)
++{
++    updateAcceptAllowed();
++}
++
++void AtProtocolLoginDialog::accept()
++{
++    const QString identifier = ui->handleTextBox->text().trimmed();
++    const QString appPassword = ui->appPasswordTextBox->text();
++
++    ui->errorMessage->setVisible(false);
++    ui->loadingLabel->setText(tr("Please wait..."));
++    ui->loadingLabel->setVisible(true);
++    setUserInputsEnabled(false);
++
++    QPointer<AtProtocolLoginDialog> self(this);
++    APPLICATION->mycelium()->addAccount(identifier, appPassword, [self](const QJsonObject& result, const QString& error) {
++        if (self) {
++            self->onAccountAdded(result, error);
++        }
++    });
++}
++
++void AtProtocolLoginDialog::onAccountAdded(const QJsonObject& result, const QString& error)
++{
++    if (!error.isEmpty()) {
++        onTaskFailed(error);
++        return;
++    }
++
++    const QString handle = result.value("handle").toString();
++    const QString oneTimePassword = result.value("oneTimePassword").toString();
++    if (handle.isEmpty() || oneTimePassword.isEmpty()) {
++        onTaskFailed(tr("Mycelium returned an incomplete account response."));
++        return;
++    }
++
++    m_account = MinecraftAccount::createMycelium(handle);
++    m_loginTask = m_account->login(false, oneTimePassword);
++    connect(m_loginTask.get(), &Task::failed, this, &AtProtocolLoginDialog::onTaskFailed);
++    connect(m_loginTask.get(), &Task::succeeded, this, &AtProtocolLoginDialog::onTaskSucceeded);
++    connect(m_loginTask.get(), &Task::status, this, &AtProtocolLoginDialog::onTaskStatus);
++    m_loginTask->start();
++}
++
++void AtProtocolLoginDialog::onTaskStatus(const QString& status)
++{
++    ui->loadingLabel->setText(status);
++    ui->loadingLabel->setVisible(true);
++}
++
++void AtProtocolLoginDialog::onTaskFailed(const QString& reason)
++{
++    QString processed;
++    for (const QString& line : reason.split('\n')) {
++        if (!line.isEmpty()) {
++            processed += "<font color='red'>" + line + "</font><br />";
++        } else {
++            processed += "<br />";
++        }
++    }
++    ui->errorMessage->setText(processed);
++    ui->errorMessage->setVisible(true);
++    ui->loadingLabel->setVisible(false);
++    setUserInputsEnabled(true);
++    adjustSize();
++}
++
++void AtProtocolLoginDialog::onTaskSucceeded()
++{
++    QDialog::accept();
++}
++
++MinecraftAccountPtr AtProtocolLoginDialog::newAccount(QWidget* parent, QString message)
++{
++    AtProtocolLoginDialog dlg(parent);
++    dlg.ui->label->setText(message);
++    dlg.adjustSize();
++    if (dlg.exec() == QDialog::Accepted) {
++        return dlg.m_account;
++    }
++    return nullptr;
++}
+diff --git a/launcher/ui/dialogs/AtProtocolLoginDialog.h b/launcher/ui/dialogs/AtProtocolLoginDialog.h
+new file mode 100644
+index 000000000..7a700742b
+--- /dev/null
++++ b/launcher/ui/dialogs/AtProtocolLoginDialog.h
+@@ -0,0 +1,56 @@
++// SPDX-License-Identifier: GPL-3.0-only
++/*
++ *  Prism Launcher - Minecraft Launcher
++ *
++ *  This program is free software: you can redistribute it and/or modify
++ *  it under the terms of the GNU General Public License as published by
++ *  the Free Software Foundation, version 3.
++ *
++ *  This program is distributed in the hope that it will be useful,
++ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
++ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ *  GNU General Public License for more details.
++ *
++ *  You should have received a copy of the GNU General Public License
++ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++
++#pragma once
++
++#include <QDialog>
++#include <QJsonObject>
++
++#include "minecraft/auth/MinecraftAccount.h"
++#include "tasks/Task.h"
++
++namespace Ui {
++class AtProtocolLoginDialog;
++}
++
++class AtProtocolLoginDialog : public QDialog {
++    Q_OBJECT
++
++   public:
++    ~AtProtocolLoginDialog() override;
++
++    static MinecraftAccountPtr newAccount(QWidget* parent, QString message);
++
++   protected slots:
++    void accept() override;
++    void onTaskFailed(const QString& reason);
++    void onTaskSucceeded();
++    void onTaskStatus(const QString& status);
++    void on_handleTextBox_textEdited(const QString& newText);
++    void on_appPasswordTextBox_textEdited(const QString& newText);
++
++   private:
++    explicit AtProtocolLoginDialog(QWidget* parent = nullptr);
++
++    void setUserInputsEnabled(bool enable);
++    void updateAcceptAllowed();
++    void onAccountAdded(const QJsonObject& result, const QString& error);
++
++    Ui::AtProtocolLoginDialog* ui;
++    MinecraftAccountPtr m_account;
++    Task::Ptr m_loginTask;
++};
+diff --git a/launcher/ui/dialogs/AtProtocolLoginDialog.ui b/launcher/ui/dialogs/AtProtocolLoginDialog.ui
+new file mode 100644
+index 000000000..368f8b132
+--- /dev/null
++++ b/launcher/ui/dialogs/AtProtocolLoginDialog.ui
+@@ -0,0 +1,91 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<ui version="4.0">
++ <class>AtProtocolLoginDialog</class>
++ <widget class="QDialog" name="AtProtocolLoginDialog">
++  <property name="geometry">
++   <rect>
++    <x>0</x>
++    <y>0</y>
++    <width>400</width>
++    <height>260</height>
++   </rect>
++  </property>
++  <property name="windowTitle">
++   <string>Add AT Protocol Account</string>
++  </property>
++  <layout class="QVBoxLayout" name="verticalLayout">
++   <item>
++    <widget class="QLabel" name="label">
++     <property name="text">
++      <string>Please enter your handle and app password to add your AT Protocol account. You can create an app password in your account settings.</string>
++     </property>
++     <property name="wordWrap">
++      <bool>true</bool>
++     </property>
++    </widget>
++   </item>
++   <item>
++    <widget class="QLineEdit" name="handleTextBox">
++     <property name="placeholderText">
++      <string>Handle</string>
++     </property>
++    </widget>
++   </item>
++   <item>
++    <widget class="QLineEdit" name="appPasswordTextBox">
++     <property name="echoMode">
++      <enum>QLineEdit::Password</enum>
++     </property>
++     <property name="placeholderText">
++      <string>App Password</string>
++     </property>
++    </widget>
++   </item>
++   <item>
++    <widget class="QLabel" name="loadingLabel">
++     <property name="font">
++      <font>
++       <pointsize>12</pointsize>
++       <weight>75</weight>
++       <bold>true</bold>
++      </font>
++     </property>
++     <property name="text">
++      <string>Please wait...</string>
++     </property>
++     <property name="alignment">
++      <set>Qt::AlignCenter</set>
++     </property>
++     <property name="wordWrap">
++      <bool>true</bool>
++     </property>
++    </widget>
++   </item>
++   <item>
++    <widget class="QLabel" name="errorMessage">
++     <property name="text">
++      <string notr="true">Error message label placeholder.</string>
++     </property>
++     <property name="textFormat">
++      <enum>Qt::RichText</enum>
++     </property>
++     <property name="wordWrap">
++      <bool>true</bool>
++     </property>
++     <property name="textInteractionFlags">
++      <set>Qt::TextSelectableByMouse</set>
++     </property>
++    </widget>
++   </item>
++   <item>
++    <widget class="QDialogButtonBox" name="buttonBox">
++     <property name="standardButtons">
++      <set>QDialogButtonBox::Cancel|QDialogButtonBox::Ok</set>
++     </property>
++    </widget>
++   </item>
++  </layout>
++ </widget>
++ <resources/>
++ <connections/>
++</ui>
+diff --git a/launcher/ui/java/InstallJavaDialog.cpp b/launcher/ui/java/InstallJavaDialog.cpp
+index 02848769b..1c4dbeb3b 100644
+--- a/launcher/ui/java/InstallJavaDialog.cpp
++++ b/launcher/ui/java/InstallJavaDialog.cpp
+@@ -340,6 +340,7 @@ void InstallDialog::done(int result)
+                     case Java::DownloadType::Archive:
+                         task = makeShared<ArchiveDownloadTask>(meta->url, finalPath, meta->checksumType, meta->checksumHash);
+                         break;
++                    case Java::DownloadType::Binary:
+                     case Java::DownloadType::Unknown:
+                         QString error = QString(tr("Could not determine Java download type!"));
+                         CustomMessageBox::selectable(this, tr("Error"), error, QMessageBox::Warning)->show();
+diff --git a/launcher/ui/pages/global/APIPage.cpp b/launcher/ui/pages/global/APIPage.cpp
+index 06ad3e778..646c1ef75 100644
+--- a/launcher/ui/pages/global/APIPage.cpp
++++ b/launcher/ui/pages/global/APIPage.cpp
+@@ -40,7 +40,11 @@
+ #include "ui_APIPage.h"
+ 
+ #include <QFileDialog>
++#include <QFileInfo>
++#include <QGridLayout>
++#include <QMenu>
+ #include <QMessageBox>
++#include <QPushButton>
+ #include <QRegularExpression>
+ #include <QStandardPaths>
+ #include <QTabBar>
+@@ -49,9 +53,14 @@
+ 
+ #include "Application.h"
+ #include "BuildConfig.h"
++#include "DesktopServices.h"
++#include "meta/Index.h"
++#include "minecraft/auth/AccountList.h"
++#include "minecraft/auth/MyceliumManager.h"
+ #include "net/PasteUpload.h"
+ #include "settings/SettingsObject.h"
+ #include "tools/BaseProfiler.h"
++#include "ui/dialogs/VersionSelectDialog.h"
+ 
+ APIPage::APIPage(QWidget* parent) : QWidget(parent), ui(new Ui::APIPage)
+ {
+@@ -85,6 +94,7 @@ APIPage::APIPage(QWidget* parent) : QWidget(parent), ui(new Ui::APIPage)
+     ui->legacyFMLLibsURL->setPlaceholderText(BuildConfig.LEGACY_FMLLIBS_BASE_URL);
+     ui->userAgentLineEdit->setPlaceholderText(BuildConfig.USER_AGENT);
+ 
++    setupMycelium();
+     loadSettings();
+ 
+     resetBaseURLNote();
+@@ -92,6 +102,160 @@ APIPage::APIPage(QWidget* parent) : QWidget(parent), ui(new Ui::APIPage)
+     connect(ui->baseURLEntry, &QLineEdit::textEdited, this, &APIPage::resetBaseURLNote);
+ }
+ 
++void APIPage::setupMycelium()
++{
++    ui->myceliumFormLayout->setColumnStretch(1, 1);
++    auto* mycelium = APPLICATION->mycelium();
++    connect(mycelium, &MyceliumManager::statusChanged, this, &APIPage::updateMyceliumStatus);
++    connect(APPLICATION->accounts(), &AccountList::listChanged, this, &APIPage::updateMyceliumRestartEnabled);
++    updateMyceliumRestartEnabled();
++    connect(ui->myceliumRestartButton, &QPushButton::clicked, this, [this, mycelium] {
++        APPLICATION->settings()->set("MyceliumVersion", m_myceliumVersionToSave);
++        APPLICATION->settings()->set("MyceliumBlobProxy", currentMyceliumBlobProxyUrl());
++        APPLICATION->settings()->set("MyceliumPlcDirectory", currentMyceliumPlcDirectoryUrl());
++        mycelium->restart();
++    });
++    connect(ui->myceliumOpenLogButton, &QPushButton::clicked, this, [mycelium] {
++        const QString logPath = mycelium->logPath();
++        if (!DesktopServices::openPath(logPath)) {
++            DesktopServices::openPath(QFileInfo(logPath).absolutePath(), true);
++        }
++    });
++    connect(ui->myceliumOpenDataButton, &QPushButton::clicked, this, [mycelium] {
++        DesktopServices::openPath(mycelium->dataDir(), true);
++    });
++    connect(ui->myceliumVersionButton, &QAbstractButton::clicked, this, &APIPage::chooseMyceliumVersion);
++
++    auto versionMenu = new QMenu(this);
++    versionMenu->addAction(tr("Use recommended"), this, &APIPage::resetMyceliumVersion);
++    versionMenu->addAction(tr("Choose version..."), this, &APIPage::chooseMyceliumVersion);
++    ui->myceliumVersionButton->setMenu(versionMenu);
++
++    ui->myceliumBlobProxyComboBox->addItem(tr("Direct (Not Recommended)"), QString());
++    ui->myceliumBlobProxyComboBox->addItem(tr("Bluesky"),
++                                          QStringLiteral("https://cdn.bsky.app/img/feed_fullsize/plain/{did}/{cid}@png"));
++    ui->myceliumBlobProxyComboBox->addItem(tr("Dollware Porxie"),
++                                          QStringLiteral("https://porxie.dollware.net/{did}/{cid}"));
++    ui->myceliumBlobProxyComboBox->addItem(tr("Luna"), QStringLiteral("https://luna.danielmorrisey.com/blob/{did}/{cid}"));
++    ui->myceliumBlobProxyComboBox->addItem(tr("Cirrus"), QStringLiteral("https://cdn.cirrus.earth/{did}/{cid}"));
++    ui->myceliumBlobProxyComboBox->addItem(tr("Custom"));
++    connect(ui->myceliumBlobProxyComboBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
++            &APIPage::updateMyceliumBlobProxyCustomState);
++
++    updateMyceliumBlobProxyCustomState(ui->myceliumBlobProxyComboBox->currentIndex());
++
++    ui->myceliumPlcDirectoryComboBox->addItem(tr("Default"), QString());
++    ui->myceliumPlcDirectoryComboBox->addItem(tr("Eurosky"), QStringLiteral("https://plc.eurosky.network"));
++    ui->myceliumPlcDirectoryComboBox->addItem(tr("Wafflehouse.dev"), QStringLiteral("https://plc.wafflehouse.dev"));
++    ui->myceliumPlcDirectoryComboBox->addItem(tr("Custom"));
++    connect(ui->myceliumPlcDirectoryComboBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
++            &APIPage::updateMyceliumPlcDirectoryCustomState);
++    updateMyceliumPlcDirectoryCustomState(ui->myceliumPlcDirectoryComboBox->currentIndex());
++
++    updateMyceliumStatus();
++}
++
++void APIPage::updateMyceliumRestartEnabled()
++{
++    auto* accounts = APPLICATION->accounts();
++    bool myceliumAccountInUse = false;
++    for (int i = 0; i < accounts->count(); ++i) {
++        const auto account = accounts->at(i);
++        if (account->accountType() == AccountType::Mycelium && account->isInUse()) {
++            myceliumAccountInUse = true;
++            break;
++        }
++    }
++    ui->myceliumRestartButton->setEnabled(!myceliumAccountInUse);
++}
++
++void APIPage::updateMyceliumStatus()
++{
++    auto* mycelium = APPLICATION->mycelium();
++    ui->myceliumOpenLogButton->setEnabled(QFileInfo::exists(mycelium->logPath()));
++    ui->myceliumStatusLabel->setText(mycelium->statusText());
++    QString color;
++    switch (mycelium->state()) {
++        case MyceliumManager::State::Running:
++            color = QStringLiteral("#4caf50");
++            break;
++        case MyceliumManager::State::Error:
++            color = QStringLiteral("#f44336");
++            break;
++        default:
++            color = QStringLiteral("#f5c211");
++            break;
++    }
++    ui->myceliumStatusLabel->setStyleSheet(QStringLiteral("color: %1;").arg(color));
++}
++
++void APIPage::updateMyceliumBlobProxyCustomState(int index)
++{
++    QLineEdit* lineEdit = ui->myceliumBlobProxyCustomLineEdit;
++    if (lineEdit->isEnabled()) {
++        m_myceliumCustomBlobProxy = lineEdit->text();
++    }
++    const bool isCustom = !ui->myceliumBlobProxyComboBox->itemData(index).isValid();
++    if (isCustom) {
++        lineEdit->setText(m_myceliumCustomBlobProxy);
++    }
++    lineEdit->setVisible(isCustom);
++    lineEdit->setEnabled(isCustom);
++}
++
++QString APIPage::currentMyceliumBlobProxyUrl() const
++{
++    const QVariant itemData = ui->myceliumBlobProxyComboBox->currentData();
++    if (itemData.isValid()) {
++        return itemData.toString();
++    }
++    return ui->myceliumBlobProxyCustomLineEdit->text().trimmed();
++}
++
++void APIPage::updateMyceliumPlcDirectoryCustomState(int index)
++{
++    QLineEdit* lineEdit = ui->myceliumPlcDirectoryCustomLineEdit;
++    if (lineEdit->isEnabled()) {
++        m_myceliumCustomPlcDirectory = lineEdit->text();
++    }
++    const bool isCustom = !ui->myceliumPlcDirectoryComboBox->itemData(index).isValid();
++    if (isCustom) {
++        lineEdit->setText(m_myceliumCustomPlcDirectory);
++    }
++    lineEdit->setVisible(isCustom);
++    lineEdit->setEnabled(isCustom);
++}
++
++QString APIPage::currentMyceliumPlcDirectoryUrl() const
++{
++    const QVariant itemData = ui->myceliumPlcDirectoryComboBox->currentData();
++    if (itemData.isValid()) {
++        return itemData.toString();
++    }
++    return ui->myceliumPlcDirectoryCustomLineEdit->text().trimmed();
++}
++
++void APIPage::chooseMyceliumVersion()
++{
++    auto versions = APPLICATION->metadataIndex()->get("org.atcraft.mycelium");
++
++    VersionSelectDialog vd(versions.get(), tr("Select Mycelium version"), this, true);
++    vd.setCurrentVersion(m_myceliumVersionToSave);
++
++    if (!vd.exec() || !vd.selectedVersion()) {
++        return;
++    }
++
++    m_myceliumVersionToSave = vd.selectedVersion()->descriptor();
++    ui->myceliumVersionButton->setText(m_myceliumVersionToSave);
++}
++
++void APIPage::resetMyceliumVersion()
++{
++    m_myceliumVersionToSave.clear();
++    ui->myceliumVersionButton->setText(tr("Recommended"));
++}
++
+ APIPage::~APIPage()
+ {
+     delete ui;
+@@ -154,6 +318,30 @@ void APIPage::loadSettings()
+     QString customUserAgent = s->get("UserAgentOverride").toString();
+     ui->userAgentLineEdit->setText(customUserAgent);
+     ui->technicClientID->setText(s->get("TechnicClientID").toString());
++    m_myceliumVersionToSave = s->get("MyceliumVersion").toString();
++    ui->myceliumVersionButton->setText(m_myceliumVersionToSave.isEmpty() ? tr("Recommended") : m_myceliumVersionToSave);
++
++    const QString blobProxy = s->get("MyceliumBlobProxy").toString();
++    int blobProxyIndex = blobProxy.isEmpty() ? 0 : ui->myceliumBlobProxyComboBox->findData(blobProxy);
++    if (blobProxyIndex == -1) {
++        blobProxyIndex = ui->myceliumBlobProxyComboBox->count() - 1;
++        m_myceliumCustomBlobProxy = blobProxy;
++    } else {
++        m_myceliumCustomBlobProxy.clear();
++    }
++    ui->myceliumBlobProxyComboBox->setCurrentIndex(blobProxyIndex);
++    updateMyceliumBlobProxyCustomState(blobProxyIndex);
++
++    const QString plcDirectory = s->get("MyceliumPlcDirectory").toString();
++    int plcDirectoryIndex = plcDirectory.isEmpty() ? 0 : ui->myceliumPlcDirectoryComboBox->findData(plcDirectory);
++    if (plcDirectoryIndex == -1) {
++        plcDirectoryIndex = ui->myceliumPlcDirectoryComboBox->count() - 1;
++        m_myceliumCustomPlcDirectory = plcDirectory;
++    } else {
++        m_myceliumCustomPlcDirectory.clear();
++    }
++    ui->myceliumPlcDirectoryComboBox->setCurrentIndex(plcDirectoryIndex);
++    updateMyceliumPlcDirectoryCustomState(plcDirectoryIndex);
+ }
+ 
+ void APIPage::applySettings()
+@@ -202,6 +390,9 @@ void APIPage::applySettings()
+     s->set("ModrinthToken", modrinthToken);
+     s->set("UserAgentOverride", ui->userAgentLineEdit->text());
+     s->set("TechnicClientID", ui->technicClientID->text());
++    s->set("MyceliumVersion", m_myceliumVersionToSave);
++    s->set("MyceliumBlobProxy", currentMyceliumBlobProxyUrl());
++    s->set("MyceliumPlcDirectory", currentMyceliumPlcDirectoryUrl());
+ }
+ 
+ bool APIPage::apply()
+@@ -213,4 +404,6 @@ bool APIPage::apply()
+ void APIPage::retranslate()
+ {
+     ui->retranslateUi(this);
++    ui->myceliumVersionButton->setText(m_myceliumVersionToSave.isEmpty() ? tr("Recommended") : m_myceliumVersionToSave);
++    updateMyceliumStatus();
+ }
+diff --git a/launcher/ui/pages/global/APIPage.h b/launcher/ui/pages/global/APIPage.h
+index 7a22aa069..712fa7280 100644
+--- a/launcher/ui/pages/global/APIPage.h
++++ b/launcher/ui/pages/global/APIPage.h
+@@ -37,6 +37,7 @@
+ 
+ #pragma once
+ 
++#include <QString>
+ #include <QWidget>
+ 
+ #include "ui/pages/BasePage.h"
+@@ -66,7 +67,19 @@ class APIPage : public QWidget, public BasePage {
+     void updateBaseURLPlaceholder(int index);
+     void loadSettings();
+     void applySettings();
++    void setupMycelium();
++    void updateMyceliumStatus();
++    void updateMyceliumRestartEnabled();
++    void updateMyceliumBlobProxyCustomState(int index);
++    QString currentMyceliumBlobProxyUrl() const;
++    void updateMyceliumPlcDirectoryCustomState(int index);
++    QString currentMyceliumPlcDirectoryUrl() const;
++    void chooseMyceliumVersion();
++    void resetMyceliumVersion();
+ 
+    private:
+     Ui::APIPage* ui;
++    QString m_myceliumVersionToSave;
++    QString m_myceliumCustomBlobProxy;
++    QString m_myceliumCustomPlcDirectory;
+ };
+diff --git a/launcher/ui/pages/global/APIPage.ui b/launcher/ui/pages/global/APIPage.ui
+index 7d759d256..4a9789b7a 100644
+--- a/launcher/ui/pages/global/APIPage.ui
++++ b/launcher/ui/pages/global/APIPage.ui
+@@ -38,6 +38,176 @@
+        </rect>
+       </property>
+       <layout class="QVBoxLayout" name="verticalLayout">
++       <item>
++        <widget class="QGroupBox" name="myceliumGroupBox">
++         <property name="title">
++          <string>Mycelium</string>
++         </property>
++         <layout class="QVBoxLayout" name="myceliumLayout">
++          <item>
++           <widget class="QLabel" name="myceliumStatusLabel">
++            <property name="text">
++             <string>Status</string>
++            </property>
++            <property name="textInteractionFlags">
++             <set>Qt::TextSelectableByMouse</set>
++            </property>
++            <property name="wordWrap">
++             <bool>true</bool>
++            </property>
++           </widget>
++          </item>
++          <item>
++           <layout class="QGridLayout" name="myceliumFormLayout">
++            <item row="0" column="0">
++             <widget class="QLabel" name="myceliumVersionLabel">
++              <property name="text">
++               <string>Version:</string>
++              </property>
++              <property name="buddy">
++               <cstring>myceliumVersionButton</cstring>
++              </property>
++             </widget>
++            </item>
++            <item row="0" column="1">
++             <layout class="QHBoxLayout" name="myceliumVersionLayout">
++              <item>
++               <widget class="QToolButton" name="myceliumVersionButton">
++                <property name="text">
++                 <string>Recommended</string>
++                </property>
++                <property name="popupMode">
++                 <enum>QToolButton::MenuButtonPopup</enum>
++                </property>
++                <property name="toolButtonStyle">
++                 <enum>Qt::ToolButtonTextOnly</enum>
++                </property>
++               </widget>
++              </item>
++              <item>
++               <spacer name="myceliumVersionSpacer">
++                <property name="orientation">
++                 <enum>Qt::Horizontal</enum>
++                </property>
++                <property name="sizeHint" stdset="0">
++                 <size>
++                  <width>40</width>
++                  <height>20</height>
++                 </size>
++                </property>
++               </spacer>
++              </item>
++             </layout>
++            </item>
++            <item row="1" column="0">
++             <widget class="QLabel" name="myceliumBlobProxyLabel">
++              <property name="text">
++               <string>Texture Host:</string>
++              </property>
++              <property name="buddy">
++               <cstring>myceliumBlobProxyComboBox</cstring>
++              </property>
++             </widget>
++            </item>
++            <item row="1" column="1">
++             <widget class="QComboBox" name="myceliumBlobProxyComboBox">
++              <property name="sizePolicy">
++               <sizepolicy hsizetype="Expanding" vsizetype="Fixed">
++                <horstretch>0</horstretch>
++                <verstretch>0</verstretch>
++               </sizepolicy>
++              </property>
++             </widget>
++            </item>
++            <item row="2" column="1">
++             <widget class="QLineEdit" name="myceliumBlobProxyCustomLineEdit">
++              <property name="visible">
++               <bool>false</bool>
++              </property>
++              <property name="enabled">
++               <bool>false</bool>
++              </property>
++              <property name="placeholderText">
++               <string>https://example.com/{did}/{cid}</string>
++              </property>
++             </widget>
++            </item>
++            <item row="3" column="0">
++             <widget class="QLabel" name="myceliumPlcDirectoryLabel">
++              <property name="text">
++               <string>PLC Directory:</string>
++              </property>
++              <property name="buddy">
++               <cstring>myceliumPlcDirectoryComboBox</cstring>
++              </property>
++             </widget>
++            </item>
++            <item row="3" column="1">
++             <widget class="QComboBox" name="myceliumPlcDirectoryComboBox">
++              <property name="sizePolicy">
++               <sizepolicy hsizetype="Expanding" vsizetype="Fixed">
++                <horstretch>0</horstretch>
++                <verstretch>0</verstretch>
++               </sizepolicy>
++              </property>
++             </widget>
++            </item>
++            <item row="4" column="1">
++             <widget class="QLineEdit" name="myceliumPlcDirectoryCustomLineEdit">
++              <property name="visible">
++               <bool>false</bool>
++              </property>
++              <property name="enabled">
++               <bool>false</bool>
++              </property>
++              <property name="placeholderText">
++               <string>https://plc.example.com</string>
++              </property>
++             </widget>
++            </item>
++            <item row="5" column="1">
++             <layout class="QHBoxLayout" name="myceliumButtonLayout">
++              <item>
++               <widget class="QPushButton" name="myceliumRestartButton">
++                <property name="text">
++                 <string>Restart</string>
++                </property>
++               </widget>
++              </item>
++              <item>
++               <widget class="QPushButton" name="myceliumOpenLogButton">
++                <property name="text">
++                 <string>Open Log</string>
++                </property>
++               </widget>
++              </item>
++              <item>
++               <widget class="QPushButton" name="myceliumOpenDataButton">
++                <property name="text">
++                 <string>Open Folder</string>
++                </property>
++               </widget>
++              </item>
++              <item>
++               <spacer name="myceliumButtonSpacer">
++                <property name="orientation">
++                 <enum>Qt::Horizontal</enum>
++                </property>
++                <property name="sizeHint" stdset="0">
++                 <size>
++                  <width>40</width>
++                  <height>20</height>
++                 </size>
++                </property>
++               </spacer>
++              </item>
++             </layout>
++            </item>
++           </layout>
++          </item>
++         </layout>
++        </widget>
++       </item>
+        <item>
+         <widget class="QGroupBox" name="groupBox_paste">
+          <property name="title">
+diff --git a/launcher/ui/pages/global/AccountListPage.cpp b/launcher/ui/pages/global/AccountListPage.cpp
+index efed9bbab..08d360fae 100644
+--- a/launcher/ui/pages/global/AccountListPage.cpp
++++ b/launcher/ui/pages/global/AccountListPage.cpp
+@@ -41,16 +41,20 @@
+ 
+ #include <QItemSelectionModel>
+ #include <QMenu>
++#include <QPersistentModelIndex>
++#include <QPointer>
+ #include <QPushButton>
+ 
+ #include <QDebug>
+ 
++#include "ui/dialogs/AtProtocolLoginDialog.h"
+ #include "ui/dialogs/AuthlibInjectorLoginDialog.h"
+ #include "ui/dialogs/ChooseOfflineNameDialog.h"
+ #include "ui/dialogs/CustomMessageBox.h"
+ #include "ui/dialogs/MSALoginDialog.h"
+ 
+ #include "Application.h"
++#include "minecraft/auth/MyceliumManager.h"
+ 
+ AccountListPage::AccountListPage(QWidget* parent) : QMainWindow(parent), ui(new Ui::AccountListPage)
+ {
+@@ -129,6 +133,26 @@ void AccountListPage::listChanged()
+     updateButtonStates();
+ }
+ 
++void AccountListPage::on_actionAddAtProtocol_triggered()
++{
++    if (!m_accounts->anyAccountIsValid()) {
++        QMessageBox::warning(this, tr("Error"),
++                             tr("You must add a Microsoft account that owns Minecraft before you can add an AT Protocol account."));
++        return;
++    }
++
++    auto account = AtProtocolLoginDialog::newAccount(
++        this, tr("Please enter your handle and app password to add your AT Protocol account. "
++                 "You can create an app password in your account settings."));
++
++    if (account) {
++        m_accounts->addAccount(account);
++        if (m_accounts->count() == 1) {
++            m_accounts->setDefaultAccount(account);
++        }
++    }
++}
++
+ void AccountListPage::on_actionAddCustom_triggered()
+ {
+     if (!m_accounts->anyAccountIsValid()) {
+@@ -196,7 +220,29 @@ void AccountListPage::on_actionRemove_triggered()
+     QModelIndexList selection = ui->listView->selectionModel()->selectedIndexes();
+     if (selection.size() > 0) {
+         QModelIndex selected = selection.first();
+-        m_accounts->removeAccount(selected);
++        MinecraftAccountPtr account = selected.data(AccountList::PointerRole).value<MinecraftAccountPtr>();
++        if (account->accountType() == AccountType::Mycelium) {
++            QPersistentModelIndex persistentIndex(selected);
++            QPointer<AccountListPage> self(this);
++            APPLICATION->mycelium()->removeAccount(account->profileId(),
++                                                   [self, persistentIndex](const QJsonObject&, const QString& error) {
++                if (!self) {
++                    return;
++                }
++                if (!error.isEmpty()) {
++                    CustomMessageBox::selectable(self.data(), self->tr("Error"),
++                                                 self->tr("Failed to remove account: %1").arg(error),
++                                                 QMessageBox::Critical)
++                        ->show();
++                    return;
++                }
++                if (persistentIndex.isValid()) {
++                    self->m_accounts->removeAccount(persistentIndex);
++                }
++            });
++        } else {
++            m_accounts->removeAccount(selected);
++        }
+     }
+ }
+ 
+diff --git a/launcher/ui/pages/global/AccountListPage.h b/launcher/ui/pages/global/AccountListPage.h
+index 9c6f96439..9859d3b40 100644
+--- a/launcher/ui/pages/global/AccountListPage.h
++++ b/launcher/ui/pages/global/AccountListPage.h
+@@ -70,6 +70,7 @@ class AccountListPage : public QMainWindow, public BasePage {
+     void retranslate() override;
+ 
+    public slots:
++    void on_actionAddAtProtocol_triggered();
+     void on_actionAddCustom_triggered();
+     void on_actionAddMicrosoft_triggered();
+     void on_actionAddOffline_triggered();
+diff --git a/launcher/ui/pages/global/AccountListPage.ui b/launcher/ui/pages/global/AccountListPage.ui
+index 1546ca7f2..00d50e4a2 100644
+--- a/launcher/ui/pages/global/AccountListPage.ui
++++ b/launcher/ui/pages/global/AccountListPage.ui
+@@ -54,6 +54,7 @@
+     <bool>false</bool>
+    </attribute>
+    <addaction name="actionAddMicrosoft"/>
++   <addaction name="actionAddAtProtocol"/>
+    <addaction name="actionAddCustom"/>
+    <addaction name="actionAddOffline"/>
+    <addaction name="actionRefresh"/>
+@@ -96,6 +97,14 @@
+     <string>Add &amp;Offline</string>
+    </property>
+   </action>
++  <action name="actionAddAtProtocol">
++   <property name="text">
++    <string>Add AT Protocol</string>
++   </property>
++   <property name="toolTip">
++    <string>Add an AT Protocol account</string>
++   </property>
++  </action>
+   <action name="actionAddCustom">
+    <property name="text">
+     <string>Add Custom</string>
+-- 
+2.54.1
+

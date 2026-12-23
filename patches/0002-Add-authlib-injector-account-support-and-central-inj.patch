@@ -1,0 +1,2380 @@
+From 663826d61763ea6e84c761a9299c6aac8d400ea2 Mon Sep 17 00:00:00 2001
+From: atcraft <contributors@atcraft.org>
+Date: Sun, 20 Dec 2026 02:27:55 +0000
+Subject: [PATCH 2/6] Add authlib-injector account support and central injector
+ management
+
+---
+ launcher/Application.cpp                      |   3 +
+ launcher/CMakeLists.txt                       |  12 +
+ launcher/GetAuthlibInjectorApiLocation.cpp    |  54 +++
+ launcher/GetAuthlibInjectorApiLocation.h      |  27 ++
+ launcher/minecraft/MinecraftInstance.cpp      |  57 ++-
+ launcher/minecraft/MinecraftInstance.h        |   3 +
+ launcher/minecraft/auth/AccountData.cpp       |  84 +++++
+ launcher/minecraft/auth/AccountData.h         |  20 +-
+ launcher/minecraft/auth/AccountList.cpp       |   4 +
+ launcher/minecraft/auth/AuthFlow.cpp          |  11 +-
+ launcher/minecraft/auth/AuthFlow.h            |   4 +-
+ launcher/minecraft/auth/AuthSession.h         |   5 +
+ launcher/minecraft/auth/MinecraftAccount.cpp  |  27 +-
+ launcher/minecraft/auth/MinecraftAccount.h    |  12 +-
+ .../steps/AuthlibInjectorMetadataStep.cpp     |  79 ++++
+ .../auth/steps/AuthlibInjectorMetadataStep.h  |  44 +++
+ .../steps/YggdrasilMinecraftProfileStep.cpp   |  93 +++++
+ .../steps/YggdrasilMinecraftProfileStep.h     |  43 +++
+ .../minecraft/auth/steps/YggdrasilStep.cpp    | 354 ++++++++++++++++++
+ launcher/minecraft/auth/steps/YggdrasilStep.h |  52 +++
+ .../minecraft/launch/ApplyAuthlibInjector.cpp | 125 +++++++
+ .../minecraft/launch/ApplyAuthlibInjector.h   |  50 +++
+ .../minecraft/launch/LauncherPartLaunch.cpp   |   4 +-
+ .../ui/dialogs/AuthlibInjectorLoginDialog.cpp | 183 +++++++++
+ .../ui/dialogs/AuthlibInjectorLoginDialog.h   |  66 ++++
+ .../ui/dialogs/AuthlibInjectorLoginDialog.ui  | 117 ++++++
+ launcher/ui/pages/global/AccountListPage.cpp  |  27 +-
+ launcher/ui/pages/global/AccountListPage.h    |   2 +
+ launcher/ui/pages/global/AccountListPage.ui   |  10 +
+ .../ui/widgets/MinecraftSettingsWidget.cpp    |  44 +++
+ launcher/ui/widgets/MinecraftSettingsWidget.h |   4 +
+ .../ui/widgets/MinecraftSettingsWidget.ui     |  51 +++
+ 32 files changed, 1662 insertions(+), 9 deletions(-)
+ create mode 100644 launcher/GetAuthlibInjectorApiLocation.cpp
+ create mode 100644 launcher/GetAuthlibInjectorApiLocation.h
+ create mode 100644 launcher/minecraft/auth/steps/AuthlibInjectorMetadataStep.cpp
+ create mode 100644 launcher/minecraft/auth/steps/AuthlibInjectorMetadataStep.h
+ create mode 100644 launcher/minecraft/auth/steps/YggdrasilMinecraftProfileStep.cpp
+ create mode 100644 launcher/minecraft/auth/steps/YggdrasilMinecraftProfileStep.h
+ create mode 100644 launcher/minecraft/auth/steps/YggdrasilStep.cpp
+ create mode 100644 launcher/minecraft/auth/steps/YggdrasilStep.h
+ create mode 100644 launcher/minecraft/launch/ApplyAuthlibInjector.cpp
+ create mode 100644 launcher/minecraft/launch/ApplyAuthlibInjector.h
+ create mode 100644 launcher/ui/dialogs/AuthlibInjectorLoginDialog.cpp
+ create mode 100644 launcher/ui/dialogs/AuthlibInjectorLoginDialog.h
+ create mode 100644 launcher/ui/dialogs/AuthlibInjectorLoginDialog.ui
+
+diff --git a/launcher/Application.cpp b/launcher/Application.cpp
+index eb41735e2..b0bceade1 100644
+--- a/launcher/Application.cpp
++++ b/launcher/Application.cpp
+@@ -771,6 +771,9 @@ Application::Application(int& argc, char** argv) : QApplication(argc, argv)
+         // Legacy settings
+         m_settings->registerSetting("OnlineFixes", false);
+ 
++        // authlib-injector
++        m_settings->registerSetting("AuthlibInjectorVersion", "");
++
+         // Native library workarounds
+         m_settings->registerSetting("UseNativeOpenAL", false);
+         m_settings->registerSetting("CustomOpenALPath", "");
+diff --git a/launcher/CMakeLists.txt b/launcher/CMakeLists.txt
+index 6f7d844da..f5c29a136 100644
+--- a/launcher/CMakeLists.txt
++++ b/launcher/CMakeLists.txt
+@@ -6,6 +6,8 @@ project(application)
+ 
+ set(CORE_SOURCES
+     # LOGIC - Base classes and infrastructure
++    GetAuthlibInjectorApiLocation.cpp
++    GetAuthlibInjectorApiLocation.h
+     BaseVersionList.h
+     BaseVersionList.cpp
+     InstanceList.h
+@@ -215,6 +217,8 @@ set(MINECRAFT_SOURCES
+     minecraft/auth/AuthFlow.cpp
+     minecraft/auth/AuthFlow.h
+ 
++    minecraft/auth/steps/AuthlibInjectorMetadataStep.cpp
++    minecraft/auth/steps/AuthlibInjectorMetadataStep.h
+     minecraft/auth/steps/EntitlementsStep.cpp
+     minecraft/auth/steps/EntitlementsStep.h
+     minecraft/auth/steps/GetSkinStep.cpp
+@@ -231,6 +235,10 @@ set(MINECRAFT_SOURCES
+     minecraft/auth/steps/XboxAuthorizationStep.h
+     minecraft/auth/steps/XboxUserStep.cpp
+     minecraft/auth/steps/XboxUserStep.h
++    minecraft/auth/steps/YggdrasilMinecraftProfileStep.cpp
++    minecraft/auth/steps/YggdrasilMinecraftProfileStep.h
++    minecraft/auth/steps/YggdrasilStep.cpp
++    minecraft/auth/steps/YggdrasilStep.h
+ 
+     minecraft/update/AssetUpdateTask.h
+     minecraft/update/AssetUpdateTask.cpp
+@@ -241,6 +249,8 @@ set(MINECRAFT_SOURCES
+     minecraft/update/LibrariesTask.cpp
+     minecraft/update/LibrariesTask.h
+ 
++    minecraft/launch/ApplyAuthlibInjector.cpp
++    minecraft/launch/ApplyAuthlibInjector.h
+     minecraft/launch/ClaimAccount.cpp
+     minecraft/launch/ClaimAccount.h
+     minecraft/launch/CreateGameFolders.cpp
+@@ -1029,6 +1039,8 @@ SET(LAUNCHER_SOURCES
+     # GUI - dialogs
+     ui/dialogs/AboutDialog.cpp
+     ui/dialogs/AboutDialog.h
++    ui/dialogs/AuthlibInjectorLoginDialog.cpp
++    ui/dialogs/AuthlibInjectorLoginDialog.h
+     ui/dialogs/ProfileSelectDialog.cpp
+     ui/dialogs/ProfileSelectDialog.h
+     ui/dialogs/ProfileSetupDialog.cpp
+diff --git a/launcher/GetAuthlibInjectorApiLocation.cpp b/launcher/GetAuthlibInjectorApiLocation.cpp
+new file mode 100644
+index 000000000..467f05db1
+--- /dev/null
++++ b/launcher/GetAuthlibInjectorApiLocation.cpp
+@@ -0,0 +1,54 @@
++// SPDX-License-Identifier: GPL-3.0-only
++/*
++ *  Prism Launcher - Minecraft Launcher
++ *  Copyright (C) 2023 Evan Goode <mail@evangoo.de>
++ *
++ *  This program is free software: you can redistribute it and/or modify
++ *  it under the terms of the GNU General Public License as published by
++ *  the Free Software Foundation, version 3.
++ *
++ *  This program is distributed in the hope that it will be useful,
++ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
++ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ *  GNU General Public License for more details.
++ *
++ *  You should have received a copy of the GNU General Public License
++ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++
++#include "GetAuthlibInjectorApiLocation.h"
++
++#include <QNetworkReply>
++#include <QUrl>
++#include <memory>
++
++#include "net/ByteArraySink.h"
++#include "net/Request.h"
++
++namespace {
++class AuthlibInjectorSink : public Net::ByteArraySink {
++   public:
++    Result<> finalize(QNetworkReply& reply) override
++    {
++        TRY(Net::ByteArraySink::finalize(reply))
++        m_header = QString::fromUtf8(reply.rawHeader("X-Authlib-Injector-API-Location"));
++        return {};
++    }
++
++    QString* header() { return &m_header; }
++
++   private:
++    QString m_header;
++};
++}  // namespace
++
++std::pair<Net::Request::Ptr, QString*> makeGetAuthlibInjectorApiLocationRequest(const QUrl& url)
++{
++    auto req = Net::Request::makeCustomRequest({ .url = url });
++
++    auto sink = std::make_unique<AuthlibInjectorSink>();
++    auto* header = sink->header();
++    req->setSink(std::move(sink));
++
++    return { std::move(req), header };
++}
+diff --git a/launcher/GetAuthlibInjectorApiLocation.h b/launcher/GetAuthlibInjectorApiLocation.h
+new file mode 100644
+index 000000000..c609baed2
+--- /dev/null
++++ b/launcher/GetAuthlibInjectorApiLocation.h
+@@ -0,0 +1,27 @@
++// SPDX-License-Identifier: GPL-3.0-only
++/*
++ *  Prism Launcher - Minecraft Launcher
++ *  Copyright (C) 2023 Evan Goode <mail@evangoo.de>
++ *
++ *  This program is free software: you can redistribute it and/or modify
++ *  it under the terms of the GNU General Public License as published by
++ *  the Free Software Foundation, version 3.
++ *
++ *  This program is distributed in the hope that it will be useful,
++ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
++ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ *  GNU General Public License for more details.
++ *
++ *  You should have received a copy of the GNU General Public License
++ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++
++#pragma once
++
++#include <QString>
++#include <QUrl>
++#include <utility>
++
++#include "net/Request.h"
++
++std::pair<Net::Request::Ptr, QString*> makeGetAuthlibInjectorApiLocationRequest(const QUrl& url);
+diff --git a/launcher/minecraft/MinecraftInstance.cpp b/launcher/minecraft/MinecraftInstance.cpp
+index 94389e163..57945e9c0 100644
+--- a/launcher/minecraft/MinecraftInstance.cpp
++++ b/launcher/minecraft/MinecraftInstance.cpp
+@@ -4,6 +4,7 @@
+  *  Copyright (C) 2022 Sefa Eyeoglu <contact@scrumplex.net>
+  *  Copyright (C) 2022 Jamie Mansfield <jmansfield@cadixdev.org>
+  *  Copyright (C) 2023 TheKodeToad <TheKodeToad@proton.me>
++ *  Copyright (C) 2023-2024 Evan Goode <mail@evangoo.de>
+  *
+  *  This program is free software: you can redistribute it and/or modify
+  *  it under the terms of the GNU General Public License as published by
+@@ -56,6 +57,7 @@
+ #include "launch/steps/TextPrint.h"
+ 
+ #include "minecraft/auth/AccountList.h"
++#include "minecraft/launch/ApplyAuthlibInjector.h"
+ #include "minecraft/launch/AutoInstallJava.h"
+ #include "minecraft/launch/ClaimAccount.h"
+ #include "minecraft/launch/CreateGameFolders.h"
+@@ -545,6 +547,9 @@ QStringList MinecraftInstance::extraArguments()
+     }
+     auto agents = m_components->getProfile()->getAgents();
+     for (const auto& agent : agents) {
++        if (agent.library->artifactPrefix() == "moe.yushi:authlibinjector") {
++            continue;
++        }
+         QStringList jar, temp1, temp2, temp3;
+         agent.library->getApplicableFiles(runtimeContext(), jar, temp1, temp2, temp3, getLocalLibraryPath());
+         list.append("-javaagent:" + jar[0] + (agent.argument.isEmpty() ? "" : "=" + agent.argument));
+@@ -669,6 +674,52 @@ bool MinecraftInstance::shouldApplyOnlineFixes()
+     return traits().contains("legacyServices") && settings()->get("OnlineFixes").toBool();
+ }
+ 
++QStringList MinecraftInstance::processAuthArgs(AuthSessionPtr session) const
++{
++    QStringList args;
++    QString v = m_components->getProfile()->getMinecraftVersion();
++
++    auto agents = m_components->getProfile()->getAgents();
++
++    if (session->uses_custom_api_servers) {
++        bool found_authlib_injector = false;
++        for (const auto& agent : agents) {
++            if (agent.library->artifactPrefix() == "moe.yushi:authlibinjector") {
++                QStringList jar, temp1, temp2, temp3;
++                agent.library->getApplicableFiles(runtimeContext(), jar, temp1, temp2, temp3, getLocalLibraryPath());
++                QString argument{ agent.argument };
++                if (argument.isEmpty())
++                    argument = session->authlib_injector_url;
++                args << "-javaagent:" + jar[0] + (argument.isEmpty() ? "" : "=" + argument);
++                if (!session->authlib_injector_metadata.isEmpty()) {
++                    args << "-Dauthlibinjector.yggdrasil.prefetched=" + session->authlib_injector_metadata;
++                }
++                found_authlib_injector = true;
++                break;
++            }
++        }
++        if (!found_authlib_injector) {
++            const QString& base = session->authlib_injector_url;
++            args << "-Dminecraft.api.env=custom";
++            args << "-Dminecraft.api.auth.host=" + base + "/authserver";
++            args << "-Dminecraft.api.account.host=" + base + "/api";
++            args << "-Dminecraft.api.profiles.host=" + base + "/api";
++            args << "-Dminecraft.api.session.host=" + base + "/sessionserver";
++            args << "-Dminecraft.api.services.host=" + base + "/minecraftservices";
++        }
++    }
++    // https://github.com/FabricMC/fabric-loom/issues/915#issuecomment-1609154390
++    if (session->launchMode == LaunchMode::Offline && (v == "1.16.4" || v == "1.16.5")) {
++        QString invalid_url{ "https://invalid.invalid" };
++        args << "-Dminecraft.api.env=custom";
++        args << "-Dminecraft.api.auth.host=" + invalid_url;
++        args << "-Dminecraft.api.account.host=" + invalid_url;
++        args << "-Dminecraft.api.session.host=" + invalid_url;
++        args << "-Dminecraft.api.services.host=" + invalid_url;
++    }
++    return args;
++}
++
+ QMap<QString, QString> MinecraftInstance::getVariables()
+ {
+     QMap<QString, QString> out;
+@@ -1197,8 +1248,8 @@ LaunchTask* MinecraftInstance::createLaunchTask(AuthSessionPtr session, Minecraf
+     }
+ 
+     // load meta
++    auto mode = session->launchMode != LaunchMode::Offline ? Net::Mode::Online : Net::Mode::Offline;
+     {
+-        auto mode = session->launchMode != LaunchMode::Offline ? Net::Mode::Online : Net::Mode::Offline;
+         process->appendStep(makeShared<TaskStepWrapper>(pptr, makeShared<MinecraftLoadAndCheck>(this, mode)));
+     }
+ 
+@@ -1217,6 +1268,10 @@ LaunchTask* MinecraftInstance::createLaunchTask(AuthSessionPtr session, Minecraf
+         process->appendStep(step);
+     }
+ 
++    if (session->uses_custom_api_servers) {
++        process->appendStep(makeShared<ApplyAuthlibInjector>(pptr, m_runtimeContext, mode));
++    }
++
+     // if we aren't in offline mode
+     if (session->launchMode != LaunchMode::Offline) {
+         process->appendStep(makeShared<ClaimAccount>(pptr, session));
+diff --git a/launcher/minecraft/MinecraftInstance.h b/launcher/minecraft/MinecraftInstance.h
+index 6554f137c..d0975951c 100644
+--- a/launcher/minecraft/MinecraftInstance.h
++++ b/launcher/minecraft/MinecraftInstance.h
+@@ -3,6 +3,7 @@
+  *  Prism Launcher - Minecraft Launcher
+  *  Copyright (C) 2022 Sefa Eyeoglu <contact@scrumplex.net>
+  *  Copyright (C) 2023 TheKodeToad <TheKodeToad@proton.me>
++ *  Copyright (C) 2023-2024 Evan Goode <mail@evangoo.de>
+  *
+  *  This program is free software: you can redistribute it and/or modify
+  *  it under the terms of the GNU General Public License as published by
+@@ -150,6 +151,8 @@ class MinecraftInstance : public BaseInstance {
+     // FIXME: remove
+     virtual QString getMainClass() const;
+ 
++    // FIXME: remove
++    virtual QStringList processAuthArgs(AuthSessionPtr account) const;
+     // FIXME: remove
+     virtual QStringList processMinecraftArgs(AuthSessionPtr account, MinecraftTarget::Ptr targetToJoin) const;
+ 
+diff --git a/launcher/minecraft/auth/AccountData.cpp b/launcher/minecraft/auth/AccountData.cpp
+index bfb350a63..425661ec9 100644
+--- a/launcher/minecraft/auth/AccountData.cpp
++++ b/launcher/minecraft/auth/AccountData.cpp
+@@ -2,6 +2,7 @@
+ /*
+  *  Prism Launcher - Minecraft Launcher
+  *  Copyright (C) 2022 Sefa Eyeoglu <contact@scrumplex.net>
++ *  Copyright (C) 2023-2024 Evan Goode <mail@evangoo.de>
+  *
+  *  This program is free software: you can redistribute it and/or modify
+  *  it under the terms of the GNU General Public License as published by
+@@ -41,6 +42,9 @@
+ #include <QUuid>
+ 
+ namespace {
++const QString MOJANG_AUTH_BASE = QStringLiteral("https://authserver.mojang.com");
++const QString MOJANG_SESSION_BASE = QStringLiteral("https://sessionserver.mojang.com");
++
+ void tokenToJSONV3(QJsonObject& parent, const Token& t, const char* tokenName)
+ {
+     if (!t.persistent) {
+@@ -289,6 +293,8 @@ bool AccountData::resumeStateFromV3(QJsonObject data)
+     auto typeS = typeV.toString();
+     if (typeS == "MSA") {
+         type = AccountType::MSA;
++    } else if (typeS == "AuthlibInjector") {
++        type = AccountType::AuthlibInjector;
+     } else if (typeS == "Offline") {
+         type = AccountType::Offline;
+     } else {
+@@ -296,6 +302,11 @@ bool AccountData::resumeStateFromV3(QJsonObject data)
+         return false;
+     }
+ 
++    if (type == AccountType::AuthlibInjector) {
++        customAuthlibInjectorUrl = data.value("authlibInjectorUrl").toString();
++        authlibInjectorMetadata = data.value("authlibInjectorMetadata").toString();
++    }
++
+     if (type == AccountType::MSA) {
+         auto clientIDV = data.value("msa-client-id");
+         if (clientIDV.isString()) {
+@@ -335,6 +346,10 @@ QJsonObject AccountData::saveState() const
+         tokenToJSONV3(output, mojangservicesToken, "xrp-mc");
+     } else if (type == AccountType::Offline) {
+         output["type"] = "Offline";
++    } else if (type == AccountType::AuthlibInjector) {
++        output["type"] = "AuthlibInjector";
++        output["authlibInjectorUrl"] = customAuthlibInjectorUrl;
++        output["authlibInjectorMetadata"] = authlibInjectorMetadata;
+     }
+ 
+     tokenToJSONV3(output, yggdrasilToken, "ygg");
+@@ -343,11 +358,80 @@ QJsonObject AccountData::saveState() const
+     return output;
+ }
+ 
++bool AccountData::usesCustomApiServers() const
++{
++    return type == AccountType::AuthlibInjector;
++}
++
++QString AccountData::authServerUrl() const
++{
++    if (usesCustomApiServers()) {
++        return customAuthlibInjectorUrl + "/authserver";
++    }
++    return MOJANG_AUTH_BASE;
++}
++
++QString AccountData::sessionServerUrl() const
++{
++    if (usesCustomApiServers()) {
++        return customAuthlibInjectorUrl + "/sessionserver";
++    }
++    return MOJANG_SESSION_BASE;
++}
++
++QString AccountData::authlibInjectorUrl() const
++{
++    if (usesCustomApiServers()) {
++        return customAuthlibInjectorUrl;
++    }
++    return QString();
++}
++
++QString AccountData::userName() const
++{
++    if (type == AccountType::MSA) {
++        return {};
++    }
++    return yggdrasilToken.extra["userName"].toString();
++}
++
+ QString AccountData::accessToken() const
+ {
+     return yggdrasilToken.token;
+ }
+ 
++QString AccountData::clientToken() const
++{
++    if (type != AccountType::AuthlibInjector) {
++        return QString();
++    }
++    return yggdrasilToken.extra["clientToken"].toString();
++}
++
++void AccountData::setClientToken(const QString& clientToken)
++{
++    if (type != AccountType::AuthlibInjector) {
++        return;
++    }
++    yggdrasilToken.extra["clientToken"] = clientToken;
++}
++
++void AccountData::generateClientTokenIfMissing()
++{
++    if (yggdrasilToken.extra.contains("clientToken")) {
++        return;
++    }
++    invalidateClientToken();
++}
++
++void AccountData::invalidateClientToken()
++{
++    if (type != AccountType::AuthlibInjector) {
++        return;
++    }
++    yggdrasilToken.extra["clientToken"] = QUuid::createUuid().toString(QUuid::Id128);
++}
++
+ QString AccountData::profileId() const
+ {
+     return minecraftProfile.id;
+diff --git a/launcher/minecraft/auth/AccountData.h b/launcher/minecraft/auth/AccountData.h
+index 96ef94f30..0ba1f2761 100644
+--- a/launcher/minecraft/auth/AccountData.h
++++ b/launcher/minecraft/auth/AccountData.h
+@@ -2,6 +2,7 @@
+ /*
+  *  Prism Launcher - Minecraft Launcher
+  *  Copyright (C) 2022 Sefa Eyeoglu <contact@scrumplex.net>
++ *  Copyright (C) 2023-2024 Evan Goode <mail@evangoo.de>
+  *
+  *  This program is free software: you can redistribute it and/or modify
+  *  it under the terms of the GNU General Public License as published by
+@@ -88,7 +89,7 @@ struct MinecraftProfile {
+     Validity validity = Validity::None;
+ };
+ 
+-enum class AccountType { MSA, Offline };
++enum class AccountType { MSA, AuthlibInjector, Offline };
+ 
+ enum class AccountState { Unchecked, Offline, Working, Online, Disabled, Errored, Expired, Gone };
+ 
+@@ -96,6 +97,20 @@ struct AccountData {
+     QJsonObject saveState() const;
+     bool resumeStateFromV3(QJsonObject data);
+ 
++    bool usesCustomApiServers() const;
++    QString authServerUrl() const;
++    QString sessionServerUrl() const;
++    QString authlibInjectorUrl() const;
++
++    //! Only valid for authlib-injector accounts.
++    QString userName() const;
++
++    //! Only valid for authlib-injector accounts.
++    QString clientToken() const;
++    void setClientToken(const QString& clientToken);
++    void invalidateClientToken();
++    void generateClientTokenIfMissing();
++
+     //! Yggdrasil access token, as passed to the game.
+     QString accessToken() const;
+ 
+@@ -106,6 +121,9 @@ struct AccountData {
+ 
+     AccountType type = AccountType::MSA;
+ 
++    QString customAuthlibInjectorUrl;
++    QString authlibInjectorMetadata;
++
+     QString msaClientID;
+     Token msaToken;
+     Token userToken;
+diff --git a/launcher/minecraft/auth/AccountList.cpp b/launcher/minecraft/auth/AccountList.cpp
+index 4077fda59..af777d5e0 100644
+--- a/launcher/minecraft/auth/AccountList.cpp
++++ b/launcher/minecraft/auth/AccountList.cpp
+@@ -2,6 +2,7 @@
+ /*
+  *  Prism Launcher - Minecraft Launcher
+  *  Copyright (C) 2022 Sefa Eyeoglu <contact@scrumplex.net>
++ *  Copyright (C) 2023-2024 Evan Goode <mail@evangoo.de>
+  *
+  *  This program is free software: you can redistribute it and/or modify
+  *  it under the terms of the GNU General Public License as published by
+@@ -331,6 +332,9 @@ QVariant AccountList::data(const QModelIndex& index, int role) const
+                         case AccountType::MSA: {
+                             return tr("MSA", "Account type");
+                         }
++                        case AccountType::AuthlibInjector: {
++                            return tr("authlib-injector", "Account type");
++                        }
+                         case AccountType::Offline: {
+                             return tr("Offline", "Account type");
+                         }
+diff --git a/launcher/minecraft/auth/AuthFlow.cpp b/launcher/minecraft/auth/AuthFlow.cpp
+index 9b017094c..b087ecd06 100644
+--- a/launcher/minecraft/auth/AuthFlow.cpp
++++ b/launcher/minecraft/auth/AuthFlow.cpp
+@@ -1,8 +1,10 @@
++// Authlib-injector support from Fjord Launcher, Copyright (C) 2023-2024 Evan Goode <mail@evangoo.de>
+ #include <QDebug>
+ #include <QNetworkReply>
+ #include <QNetworkRequest>
+ 
+ #include "minecraft/auth/AccountData.h"
++#include "minecraft/auth/steps/AuthlibInjectorMetadataStep.h"
+ #include "minecraft/auth/steps/EntitlementsStep.h"
+ #include "minecraft/auth/steps/GetSkinStep.h"
+ #include "minecraft/auth/steps/LauncherLoginStep.h"
+@@ -11,13 +13,15 @@
+ #include "minecraft/auth/steps/MinecraftProfileStep.h"
+ #include "minecraft/auth/steps/XboxAuthorizationStep.h"
+ #include "minecraft/auth/steps/XboxUserStep.h"
++#include "minecraft/auth/steps/YggdrasilMinecraftProfileStep.h"
++#include "minecraft/auth/steps/YggdrasilStep.h"
+ #include "tasks/Task.h"
+ 
+ #include "AuthFlow.h"
+ 
+ #include <Application.h>
+ 
+-AuthFlow::AuthFlow(AccountData* data, Action action) : Task(), m_data(data)
++AuthFlow::AuthFlow(AccountData* data, Action action, std::optional<QString> password) : Task(), m_data(data)
+ {
+     if (data->type == AccountType::MSA) {
+         if (action == Action::DeviceCode) {
+@@ -36,6 +40,11 @@ AuthFlow::AuthFlow(AccountData* data, Action action) : Task(), m_data(data)
+         m_steps.append(makeShared<EntitlementsStep>(m_data));
+         m_steps.append(makeShared<MinecraftProfileStep>(m_data));
+         m_steps.append(makeShared<GetSkinStep>(m_data));
++    } else if (data->type == AccountType::AuthlibInjector) {
++        m_steps.append(makeShared<YggdrasilStep>(m_data, password));
++        m_steps.append(makeShared<YggdrasilMinecraftProfileStep>(m_data));
++        m_steps.append(makeShared<AuthlibInjectorMetadataStep>(m_data));
++        m_steps.append(makeShared<GetSkinStep>(m_data));
+     }
+     changeState(AccountTaskState::STATE_CREATED);
+ }
+diff --git a/launcher/minecraft/auth/AuthFlow.h b/launcher/minecraft/auth/AuthFlow.h
+index d881a7691..1c3c62de6 100644
+--- a/launcher/minecraft/auth/AuthFlow.h
++++ b/launcher/minecraft/auth/AuthFlow.h
+@@ -1,9 +1,11 @@
++// Authlib-injector support from Fjord Launcher, Copyright (C) 2023-2024 Evan Goode <mail@evangoo.de>
+ #pragma once
+ 
+ #include <QImage>
+ #include <QList>
+ #include <QObject>
+ #include <QSet>
++#include <optional>
+ 
+ #include "minecraft/auth/AccountData.h"
+ #include "minecraft/auth/AuthStep.h"
+@@ -15,7 +17,7 @@ class AuthFlow : public Task {
+    public:
+     enum class Action { Refresh, Login, DeviceCode };
+ 
+-    explicit AuthFlow(AccountData* data, Action action = Action::Refresh);
++    explicit AuthFlow(AccountData* data, Action action = Action::Refresh, std::optional<QString> password = std::nullopt);
+     virtual ~AuthFlow() = default;
+ 
+     void executeTask() override;
+diff --git a/launcher/minecraft/auth/AuthSession.h b/launcher/minecraft/auth/AuthSession.h
+index 07db54213..b62ab6f79 100644
+--- a/launcher/minecraft/auth/AuthSession.h
++++ b/launcher/minecraft/auth/AuthSession.h
+@@ -1,3 +1,4 @@
++// Authlib-injector fields from Fjord Launcher, Copyright (C) 2023-2024 Evan Goode <mail@evangoo.de>
+ #pragma once
+ 
+ #include <QString>
+@@ -13,6 +14,10 @@ struct AuthSession {
+ 
+     QString serializeUserProperties();
+ 
++    bool uses_custom_api_servers = false;
++    QString authlib_injector_url;
++    QString authlib_injector_metadata;
++
+     // combined session ID
+     QString session;
+     // volatile auth token
+diff --git a/launcher/minecraft/auth/MinecraftAccount.cpp b/launcher/minecraft/auth/MinecraftAccount.cpp
+index e346f015b..3f43598d1 100644
+--- a/launcher/minecraft/auth/MinecraftAccount.cpp
++++ b/launcher/minecraft/auth/MinecraftAccount.cpp
+@@ -2,6 +2,7 @@
+ /*
+  *  Prism Launcher - Minecraft Launcher
+  *  Copyright (C) 2022 Sefa Eyeoglu <contact@scrumplex.net>
++ *  Copyright (C) 2023-2024 Evan Goode <mail@evangoo.de>
+  *
+  *  This program is free software: you can redistribute it and/or modify
+  *  it under the terms of the GNU General Public License as published by
+@@ -67,6 +68,20 @@ MinecraftAccountPtr MinecraftAccount::loadFromJsonV3(const QJsonObject& json)
+     return nullptr;
+ }
+ 
++MinecraftAccountPtr MinecraftAccount::createFromUsernameAuthlibInjector(const QString& username, const QString& authlibInjectorUrl)
++{
++    auto account = makeShared<MinecraftAccount>();
++    account->data.type = AccountType::AuthlibInjector;
++    account->data.yggdrasilToken.extra["userName"] = username;
++    account->data.yggdrasilToken.extra["clientToken"] = QUuid::createUuid().toString(QUuid::Id128);
++    account->data.minecraftEntitlement.ownsMinecraft = true;
++    account->data.minecraftEntitlement.canPlayMinecraft = true;
++    account->data.minecraftEntitlement.validity = Validity::Certain;
++
++    account->data.customAuthlibInjectorUrl = authlibInjectorUrl;
++    return account;
++}
++
+ MinecraftAccountPtr MinecraftAccount::createBlankMSA()
+ {
+     MinecraftAccountPtr account(new MinecraftAccount());
+@@ -113,11 +128,12 @@ QPixmap MinecraftAccount::getFace(int width, int height) const
+     return skin.scaled(width, height, Qt::KeepAspectRatio);
+ }
+ 
+-shared_qobject_ptr<AuthFlow> MinecraftAccount::login(bool useDeviceCode)
++shared_qobject_ptr<AuthFlow> MinecraftAccount::login(bool useDeviceCode, std::optional<QString> password)
+ {
+     Q_ASSERT(m_currentTask.get() == nullptr);
+ 
+-    m_currentTask.reset(new AuthFlow(&data, useDeviceCode ? AuthFlow::Action::DeviceCode : AuthFlow::Action::Login));
++    m_currentTask.reset(
++        new AuthFlow(&data, useDeviceCode ? AuthFlow::Action::DeviceCode : AuthFlow::Action::Login, password));
+     connect(m_currentTask.get(), &Task::succeeded, this, &MinecraftAccount::authSucceeded);
+     connect(m_currentTask.get(), &Task::failed, this, &MinecraftAccount::authFailed);
+     connect(m_currentTask.get(), &Task::aborted, this, [this] { authFailed(tr("Aborted")); });
+@@ -215,6 +231,9 @@ bool MinecraftAccount::shouldRefresh() const
+     if (isInUse()) {
+         return false;
+     }
++    if (data.type == AccountType::AuthlibInjector && data.authlibInjectorMetadata == "") {
++        return true;
++    }
+     switch (data.validity_) {
+         case Validity::Certain: {
+             break;
+@@ -256,6 +275,10 @@ void MinecraftAccount::fillSession(AuthSessionPtr session)
+     } else {
+         session->session = "-";
+     }
++
++    session->uses_custom_api_servers = data.usesCustomApiServers();
++    session->authlib_injector_url = data.authlibInjectorUrl();
++    session->authlib_injector_metadata = data.authlibInjectorMetadata;
+ }
+ 
+ void MinecraftAccount::decrementUses()
+diff --git a/launcher/minecraft/auth/MinecraftAccount.h b/launcher/minecraft/auth/MinecraftAccount.h
+index 24608701d..4091d84f1 100644
+--- a/launcher/minecraft/auth/MinecraftAccount.h
++++ b/launcher/minecraft/auth/MinecraftAccount.h
+@@ -2,6 +2,7 @@
+ /*
+  *  Prism Launcher - Minecraft Launcher
+  *  Copyright (C) 2022 Sefa Eyeoglu <contact@scrumplex.net>
++ *  Copyright (C) 2023-2024 Evan Goode <mail@evangoo.de>
+  *
+  *  This program is free software: you can redistribute it and/or modify
+  *  it under the terms of the GNU General Public License as published by
+@@ -42,6 +43,7 @@
+ #include <QPair>
+ #include <QPixmap>
+ #include <QString>
++#include <optional>
+ 
+ #include "AccountData.h"
+ #include "AuthSession.h"
+@@ -83,6 +85,8 @@ class MinecraftAccount : public QObject, public Usable {
+     //! Default constructor
+     explicit MinecraftAccount(QObject* parent = 0);
+ 
++    static MinecraftAccountPtr createFromUsernameAuthlibInjector(const QString& username, const QString& authlibInjectorUrl);
++
+     static MinecraftAccountPtr createBlankMSA();
+ 
+     static MinecraftAccountPtr createOffline(const QString& username);
+@@ -95,7 +99,7 @@ class MinecraftAccount : public QObject, public Usable {
+     QJsonObject saveToJson() const;
+ 
+    public: /* manipulation */
+-    shared_qobject_ptr<AuthFlow> login(bool useDeviceCode = false);
++    shared_qobject_ptr<AuthFlow> login(bool useDeviceCode = false, std::optional<QString> password = std::nullopt);
+ 
+     shared_qobject_ptr<AuthFlow> refresh();
+ 
+@@ -123,6 +127,12 @@ class MinecraftAccount : public QObject, public Usable {
+     QString typeString() const
+     {
+         switch (data.type) {
++            case AccountType::AuthlibInjector: {
++                // This typeString gets passed to Minecraft; Yggdrasil accounts
++                // should use the "msa" type since "mojang" breaks
++                // enforce-secure-profile on recent versions.
++                return "msa";
++            } break;
+             case AccountType::MSA: {
+                 return "msa";
+             } break;
+diff --git a/launcher/minecraft/auth/steps/AuthlibInjectorMetadataStep.cpp b/launcher/minecraft/auth/steps/AuthlibInjectorMetadataStep.cpp
+new file mode 100644
+index 000000000..5504559a5
+--- /dev/null
++++ b/launcher/minecraft/auth/steps/AuthlibInjectorMetadataStep.cpp
+@@ -0,0 +1,79 @@
++// SPDX-License-Identifier: GPL-3.0-only
++/*
++ *  Prism Launcher - Minecraft Launcher
++ *  Copyright (C) 2023 Evan Goode <mail@evangoo.de>
++ *
++ *  This program is free software: you can redistribute it and/or modify
++ *  it under the terms of the GNU General Public License as published by
++ *  the Free Software Foundation, version 3.
++ *
++ *  This program is distributed in the hope that it will be useful,
++ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
++ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ *  GNU General Public License for more details.
++ *
++ *  You should have received a copy of the GNU General Public License
++ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++
++#include "AuthlibInjectorMetadataStep.h"
++
++#include <QJsonDocument>
++#include <QJsonParseError>
++#include <QNetworkReply>
++#include <QUrl>
++#include <memory>
++
++#include "Application.h"
++#include "net/RPCSink.h"
++
++AuthlibInjectorMetadataStep::AuthlibInjectorMetadataStep(AccountData* data) : AuthStep(data) {}
++
++AuthlibInjectorMetadataStep::~AuthlibInjectorMetadataStep() noexcept = default;
++
++QString AuthlibInjectorMetadataStep::describe()
++{
++    return tr("Prefetching authlib-injector metadata.");
++}
++
++void AuthlibInjectorMetadataStep::perform()
++{
++    if (m_data->customAuthlibInjectorUrl == "") {
++        emit finished(AccountTaskState::STATE_WORKING, tr("Account has no authlib-injector URL."));
++        return;
++    }
++
++    QUrl url{ m_data->customAuthlibInjectorUrl };
++
++    auto req = Net::Request::makeCustomRequest({ .url = url });
++
++    auto sink = std::make_unique<Net::RPC::Sink<QString>>([](const QByteArray& body) -> Result<QString> {
++        QJsonParseError jsonError;
++        QJsonDocument::fromJson(body, &jsonError);
++        if (jsonError.error != QJsonParseError::NoError) {
++            return QString{};
++        }
++        return body.toBase64();
++    });
++    m_metadata = sink->result();
++    req->setSink(std::move(sink));
++    m_request = req;
++
++    m_task.reset(new NetJob("AuthlibInjectorMetadataStep", APPLICATION->network()));
++    m_task->setAskRetry(false);
++    m_task->addNetAction(m_request);
++
++    connect(m_task.get(), &Task::finished, this, &AuthlibInjectorMetadataStep::onRequestDone);
++
++    m_task->start();
++}
++
++void AuthlibInjectorMetadataStep::onRequestDone()
++{
++    if (m_request->error() == QNetworkReply::NoError && m_metadata && !m_metadata->isEmpty()) {
++        m_data->authlibInjectorMetadata = *m_metadata;
++        emit finished(AccountTaskState::STATE_WORKING, tr("Got authlib-injector metadata."));
++        return;
++    }
++    emit finished(AccountTaskState::STATE_WORKING, tr("Couldn't get authlib-injector metadata, continuing anyway."));
++}
+diff --git a/launcher/minecraft/auth/steps/AuthlibInjectorMetadataStep.h b/launcher/minecraft/auth/steps/AuthlibInjectorMetadataStep.h
+new file mode 100644
+index 000000000..a698a4ab6
+--- /dev/null
++++ b/launcher/minecraft/auth/steps/AuthlibInjectorMetadataStep.h
+@@ -0,0 +1,44 @@
++// SPDX-License-Identifier: GPL-3.0-only
++/*
++ *  Prism Launcher - Minecraft Launcher
++ *  Copyright (C) 2023 Evan Goode <mail@evangoo.de>
++ *
++ *  This program is free software: you can redistribute it and/or modify
++ *  it under the terms of the GNU General Public License as published by
++ *  the Free Software Foundation, version 3.
++ *
++ *  This program is distributed in the hope that it will be useful,
++ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
++ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ *  GNU General Public License for more details.
++ *
++ *  You should have received a copy of the GNU General Public License
++ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++
++#pragma once
++#include <QObject>
++
++#include "minecraft/auth/AuthStep.h"
++#include "net/NetJob.h"
++#include "net/Request.h"
++
++class AuthlibInjectorMetadataStep : public AuthStep {
++    Q_OBJECT
++
++   public:
++    explicit AuthlibInjectorMetadataStep(AccountData* data);
++    virtual ~AuthlibInjectorMetadataStep() noexcept;
++
++    void perform() override;
++
++    QString describe() override;
++
++   private slots:
++    void onRequestDone();
++
++   private:
++    Net::Request::Ptr m_request;
++    NetJob::Ptr m_task;
++    QString* m_metadata = nullptr;
++};
+diff --git a/launcher/minecraft/auth/steps/YggdrasilMinecraftProfileStep.cpp b/launcher/minecraft/auth/steps/YggdrasilMinecraftProfileStep.cpp
+new file mode 100644
+index 000000000..04261f2b9
+--- /dev/null
++++ b/launcher/minecraft/auth/steps/YggdrasilMinecraftProfileStep.cpp
+@@ -0,0 +1,93 @@
++// SPDX-License-Identifier: GPL-3.0-only
++/*
++ *  Prism Launcher - Minecraft Launcher
++ *  Copyright (C) 2024 Evan Goode <mail@evangoo.de>
++ *
++ *  This program is free software: you can redistribute it and/or modify
++ *  it under the terms of the GNU General Public License as published by
++ *  the Free Software Foundation, version 3.
++ *
++ *  This program is distributed in the hope that it will be useful,
++ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
++ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ *  GNU General Public License for more details.
++ *
++ *  You should have received a copy of the GNU General Public License
++ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++
++#include "YggdrasilMinecraftProfileStep.h"
++
++#include <QDebug>
++#include <QNetworkReply>
++#include <QNetworkRequest>
++
++#include "Application.h"
++#include "minecraft/auth/Parsers.h"
++#include "net/NetUtils.h"
++#include "net/RawHeaderProxy.h"
++
++YggdrasilMinecraftProfileStep::YggdrasilMinecraftProfileStep(AccountData* data) : AuthStep(data) {}
++
++QString YggdrasilMinecraftProfileStep::describe()
++{
++    return tr("Fetching the Minecraft profile.");
++}
++
++void YggdrasilMinecraftProfileStep::perform()
++{
++    if (m_data->minecraftProfile.id.isEmpty()) {
++        emit finished(AccountTaskState::STATE_FAILED_HARD, tr("A UUID is required to get the profile."));
++        return;
++    }
++
++    QUrl url = QUrl(m_data->sessionServerUrl() + "/session/minecraft/profile/" + m_data->minecraftProfile.id);
++    auto headers = QList<Net::HeaderPair>{ { "Content-Type", "application/json" }, { "Accept", "application/json" } };
++
++    auto [request, response] = Net::Request::makeByteArray(url);
++    m_request = request;
++    m_request->addHeaderProxy(std::make_unique<Net::RawHeaderProxy>(headers));
++
++    m_task.reset(new NetJob("YggdrasilMinecraftProfileStep", APPLICATION->network()));
++    m_task->setAskRetry(false);
++    m_task->addNetAction(m_request);
++
++    connect(m_task.get(), &Task::finished, this, [this, response] { onRequestDone(response); });
++
++    m_task->start();
++}
++
++void YggdrasilMinecraftProfileStep::onRequestDone(QByteArray* response)
++{
++    if (m_request->error() == QNetworkReply::ContentNotFoundError) {
++        // NOTE: Succeed even if we do not have a profile. This is a valid account state.
++        m_data->minecraftProfile = MinecraftProfile();
++        emit finished(AccountTaskState::STATE_WORKING, tr("Account has no Minecraft profile."));
++        return;
++    }
++    if (m_request->error() != QNetworkReply::NoError) {
++        qWarning() << "Error getting profile:";
++        qWarning() << " HTTP Status:        " << m_request->replyStatusCode();
++        qWarning() << " Internal error no.: " << m_request->error();
++        qWarning() << " Error string:       " << m_request->errorString();
++
++        qWarning() << " Response:";
++        qWarning() << QString::fromUtf8(*response);
++
++        if (Net::isApplicationError(m_request->error())) {
++            emit finished(AccountTaskState::STATE_FAILED_SOFT,
++                          tr("Minecraft Java profile acquisition failed: %1").arg(m_request->errorString()));
++        } else {
++            emit finished(AccountTaskState::STATE_OFFLINE,
++                          tr("Minecraft Java profile acquisition failed: %1").arg(m_request->errorString()));
++        }
++        return;
++    }
++    if (!Parsers::parseMinecraftProfileMojang(*response, m_data->minecraftProfile)) {
++        m_data->minecraftProfile = MinecraftProfile();
++        emit finished(AccountTaskState::STATE_FAILED_SOFT, tr("Minecraft Java profile response could not be parsed"));
++        return;
++    }
++
++    emit finished(AccountTaskState::STATE_WORKING, tr("Minecraft Java profile acquisition succeeded."));
++}
+diff --git a/launcher/minecraft/auth/steps/YggdrasilMinecraftProfileStep.h b/launcher/minecraft/auth/steps/YggdrasilMinecraftProfileStep.h
+new file mode 100644
+index 000000000..6975c68b8
+--- /dev/null
++++ b/launcher/minecraft/auth/steps/YggdrasilMinecraftProfileStep.h
+@@ -0,0 +1,43 @@
++// SPDX-License-Identifier: GPL-3.0-only
++/*
++ *  Prism Launcher - Minecraft Launcher
++ *  Copyright (C) 2024 Evan Goode <mail@evangoo.de>
++ *
++ *  This program is free software: you can redistribute it and/or modify
++ *  it under the terms of the GNU General Public License as published by
++ *  the Free Software Foundation, version 3.
++ *
++ *  This program is distributed in the hope that it will be useful,
++ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
++ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ *  GNU General Public License for more details.
++ *
++ *  You should have received a copy of the GNU General Public License
++ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++
++#pragma once
++#include <QObject>
++
++#include "minecraft/auth/AuthStep.h"
++#include "net/NetJob.h"
++#include "net/Request.h"
++
++class YggdrasilMinecraftProfileStep : public AuthStep {
++    Q_OBJECT
++
++   public:
++    explicit YggdrasilMinecraftProfileStep(AccountData* data);
++    virtual ~YggdrasilMinecraftProfileStep() noexcept = default;
++
++    void perform() override;
++
++    QString describe() override;
++
++   private slots:
++    void onRequestDone(QByteArray* response);
++
++   private:
++    Net::Request::Ptr m_request;
++    NetJob::Ptr m_task;
++};
+diff --git a/launcher/minecraft/auth/steps/YggdrasilStep.cpp b/launcher/minecraft/auth/steps/YggdrasilStep.cpp
+new file mode 100644
+index 000000000..c4ba1e042
+--- /dev/null
++++ b/launcher/minecraft/auth/steps/YggdrasilStep.cpp
+@@ -0,0 +1,354 @@
++// SPDX-License-Identifier: GPL-3.0-only
++/*
++ *  Prism Launcher - Minecraft Launcher
++ *  Copyright (C) 2024 Evan Goode <mail@evangoo.de>
++ *
++ *  This program is free software: you can redistribute it and/or modify
++ *  it under the terms of the GNU General Public License as published by
++ *  the Free Software Foundation, version 3.
++ *
++ *  This program is distributed in the hope that it will be useful,
++ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
++ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ *  GNU General Public License for more details.
++ *
++ *  You should have received a copy of the GNU General Public License
++ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++
++#include "YggdrasilStep.h"
++
++#include <QDebug>
++#include <QInputDialog>
++#include <QJsonDocument>
++#include <QJsonObject>
++#include <QNetworkReply>
++#include <QUrl>
++#include <map>
++
++#include "Application.h"
++#include "net/RawHeaderProxy.h"
++
++YggdrasilStep::YggdrasilStep(AccountData* data, std::optional<QString> password) : AuthStep(data), m_password(password) {}
++
++QString YggdrasilStep::describe()
++{
++    return tr("Logging in with Yggdrasil.");
++}
++
++void YggdrasilStep::perform()
++{
++    if (m_password) {
++        login(*m_password);
++    } else {
++        refresh();
++    }
++}
++
++void YggdrasilStep::login(QString password)
++{
++    QUrl url(m_data->authServerUrl() + "/authenticate");
++    auto headers = QList<Net::HeaderPair>{ { "Content-Type", "application/json" }, { "Accept", "application/json" } };
++
++    /*
++     * {
++     *   "agent": {                              // optional
++     *   "name": "Minecraft",                    // So far this is the only encountered value
++     *   "version": 1                            // This number might be increased
++     *                                           // by the vanilla client in the future
++     *   },
++     *   "username": "mojang account name",      // Can be an email address or player name for
++     *                                           // unmigrated accounts
++     *   "password": "mojang account password",
++     *   "clientToken": "client identifier",     // optional
++     *   "requestUser": true/false               // request the user structure
++     * }
++     */
++    QJsonObject req;
++    {
++        QJsonObject agent;
++        agent.insert("name", QString("Minecraft"));
++        agent.insert("version", 1);
++        req.insert("agent", agent);
++    }
++    req.insert("username", m_data->userName());
++    req.insert("password", password);
++    req.insert("requestUser", false);
++
++    // If we already have a client token, give it to the server.
++    // Otherwise, let the server give us one.
++    m_data->generateClientTokenIfMissing();
++    req.insert("clientToken", m_data->clientToken());
++
++    QJsonDocument doc(req);
++    QByteArray requestData = doc.toJson();
++
++    auto [request, response] = Net::Request::makeByteArray(url, requestData);
++    m_request = request;
++    m_request->addHeaderProxy(std::make_unique<Net::RawHeaderProxy>(headers));
++
++    m_task.reset(new NetJob("YggdrasilStep", APPLICATION->network()));
++    m_task->setAskRetry(false);
++    m_task->addNetAction(m_request);
++
++    connect(m_task.get(), &Task::finished, this, [this, response] { onRequestDone(response); });
++
++    m_task->start();
++}
++
++void YggdrasilStep::refresh()
++{
++    QUrl url(m_data->authServerUrl() + "/refresh");
++    auto headers = QList<Net::HeaderPair>{ { "Content-Type", "application/json" }, { "Accept", "application/json" } };
++
++    /*
++     * {
++     *  "clientToken": "client identifier",
++     *  "accessToken": "current access token to be refreshed",
++     *  "selectedProfile": {
++     *      "id": "profile ID",
++     *      "name": "profile name"
++     *  },
++     *  "requestUser": true/false               // request the user structure
++     * }
++     */
++
++    QJsonObject req;
++    req.insert("clientToken", m_data->clientToken());
++    req.insert("accessToken", m_data->accessToken());
++
++    if (m_didSelectProfile) {
++        QJsonObject selectedProfile;
++        selectedProfile.insert("id", m_data->profileId());
++        selectedProfile.insert("name", m_data->profileName());
++        req.insert("selectedProfile", selectedProfile);
++    }
++    req.insert("requestUser", false);
++
++    QJsonDocument doc(req);
++    QByteArray requestData = doc.toJson();
++
++    auto [request, response] = Net::Request::makeByteArray(url, requestData);
++    m_request = request;
++    m_request->addHeaderProxy(std::make_unique<Net::RawHeaderProxy>(headers));
++
++    m_task.reset(new NetJob("YggdrasilStep", APPLICATION->network()));
++    m_task->setAskRetry(false);
++    m_task->addNetAction(m_request);
++
++    connect(m_task.get(), &Task::finished, this, [this, response] { onRequestDone(response); });
++
++    m_task->start();
++}
++
++void YggdrasilStep::onRequestDone(QByteArray* response)
++{
++    qDebug() << "Yggdrasil request done";
++    switch (m_request->error()) {
++        case QNetworkReply::NoError:
++            break;
++        case QNetworkReply::AuthenticationRequiredError:
++            // These cases will be handled as usual
++            break;
++        case QNetworkReply::TimeoutError:
++            emit finished(AccountTaskState::STATE_FAILED_SOFT, tr("Authentication operation timed out."));
++            return;
++        case QNetworkReply::OperationCanceledError:
++            emit finished(AccountTaskState::STATE_FAILED_SOFT, tr("Authentication operation cancelled."));
++            return;
++        case QNetworkReply::SslHandshakeFailedError:
++            emit finished(AccountTaskState::STATE_FAILED_SOFT,
++                          tr("<b>SSL Handshake failed.</b><br/>There might be a few causes for it:<br/>"
++                             "<ul>"
++                             "<li>You use Windows and need to update your root certificates, please install any outstanding updates.</li>"
++                             "<li>Some device on your network is interfering with SSL traffic. In that case, "
++                             "you have bigger worries than Minecraft not starting.</li>"
++                             "<li>Possibly something else. Check the log file for details</li>"
++                             "</ul>"));
++            return;
++        // used for invalid credentials and similar errors. Fall through.
++        case QNetworkReply::ContentAccessDenied:
++        case QNetworkReply::ContentOperationNotPermittedError:
++            break;
++        case QNetworkReply::ContentGoneError: {
++            emit finished(AccountTaskState::STATE_FAILED_GONE,
++                          tr("The account no longer exists. It may have been migrated to a Microsoft account."));
++            return;
++        }
++        default:
++            emit finished(AccountTaskState::STATE_FAILED_SOFT, tr("Authentication operation failed due to a network error: %1 (%2)")
++                                                                   .arg(m_request->errorString())
++                                                                   .arg(m_request->error()));
++            return;
++    }
++
++    // Try to parse the response regardless of the response code.
++    // Sometimes the auth server will give more information and an error code.
++    // Check the response code.
++    QJsonParseError jsonError;
++    QJsonDocument doc = QJsonDocument::fromJson(*response, &jsonError);
++    // Check the response code.
++    int responseCode = m_request->replyStatusCode();
++
++    if (responseCode == 200) {
++        // If the response code was 200, then there shouldn't be an error. Make sure
++        // anyways.
++        // Also, sometimes an empty reply indicates success. If there was no data received,
++        // pass an empty json object to the processResponse function.
++        if (jsonError.error == QJsonParseError::NoError || response->size() == 0) {
++            processResponse(response->size() > 0 ? doc.object() : QJsonObject());
++            return;
++        } else {
++            emit finished(AccountTaskState::STATE_FAILED_SOFT,
++                          tr("Failed to parse authentication server response JSON response: %1 at offset %2.")
++                              .arg(jsonError.errorString())
++                              .arg(jsonError.offset));
++            qCritical() << *response;
++        }
++        return;
++    }
++
++    // If the response code was not 200, then Yggdrasil may have given us information
++    // about the error.
++    // If we can parse the response, then get information from it. Otherwise just say
++    // there was an unknown error.
++    if (jsonError.error == QJsonParseError::NoError) {
++        // We were able to parse the server's response. Woo!
++        // Call processError. If a subclass has overridden it then they'll handle their
++        // stuff there.
++        qDebug() << "The request failed, but the server gave us an error message. Processing error.";
++        processError(doc.object());
++    } else {
++        // The server didn't say anything regarding the error. Give the user an unknown
++        // error.
++        qDebug() << "The request failed and the server gave no error message. Unknown error.";
++        emit finished(
++            AccountTaskState::STATE_FAILED_SOFT,
++            tr("An unknown error occurred when trying to communicate with the authentication server: %1").arg(m_request->errorString()));
++    }
++}
++
++void YggdrasilStep::processResponse(QJsonObject responseData)
++{
++    // Read the response data. We need to get the client token, access token, and the selected
++    // profile.
++
++    // If we already have a client token, make sure the one the server gave us matches our
++    // existing one.
++    QString clientToken = responseData.value("clientToken").toString("");
++    if (clientToken.isEmpty()) {
++        // Fail if the server gave us an empty client token
++        emit finished(AccountTaskState::STATE_FAILED_HARD, tr("Authentication server didn't send a client token."));
++        return;
++    }
++    if (m_data->clientToken().isEmpty()) {
++        m_data->setClientToken(clientToken);
++    } else if (clientToken != m_data->clientToken()) {
++        emit finished(AccountTaskState::STATE_FAILED_HARD,
++                      tr("Authentication server attempted to change the client token. This isn't supported."));
++        return;
++    }
++
++    // Now, we set the access token.
++    qDebug() << "Getting access token.";
++    QString accessToken = responseData.value("accessToken").toString("");
++    if (accessToken.isEmpty()) {
++        // Fail if the server didn't give us an access token.
++        emit finished(AccountTaskState::STATE_FAILED_HARD, tr("Authentication server didn't send an access token."));
++        return;
++    }
++
++    // Set the access token.
++    m_data->yggdrasilToken.token = accessToken;
++    m_data->yggdrasilToken.validity = Validity::Certain;
++    m_data->yggdrasilToken.issueInstant = QDateTime::currentDateTimeUtc();
++
++    // Select a profile
++    auto profile = responseData.value("selectedProfile");
++    if (profile.isObject()) {
++        m_didSelectProfile = false;
++    } else {
++        if (m_didSelectProfile) {
++            emit finished(AccountTaskState::STATE_FAILED_HARD, tr("Authentication server didn't save our selected profile."));
++            return;
++        }
++        auto profiles = responseData.value("availableProfiles");
++        if (!profiles.isArray()) {
++            emit finished(AccountTaskState::STATE_FAILED_HARD, tr("Authentication server didn't send available profiles."));
++            return;
++        } else {
++            const auto& profilesArray = profiles.toArray();
++            if (profilesArray.isEmpty()) {
++                emit finished(AccountTaskState::STATE_FAILED_HARD, tr("Account has no available profile."));
++                return;
++            } else if (profilesArray.size() == 1) {
++                profile = profilesArray.first();
++            } else {
++                std::map<QString, QJsonValue> profileMap;
++                QStringList profileNames;
++
++                const auto& invalidProfileMessage = tr("Authentication server sent an invalid available profile.");
++                for (const auto& profileValue : profilesArray) {
++                    if (!profileValue.isObject()) {
++                        emit finished(AccountTaskState::STATE_FAILED_HARD, invalidProfileMessage);
++                        return;
++                    }
++                    const auto& profileNameValue = profileValue.toObject().value("name");
++                    if (!profileNameValue.isString()) {
++                        emit finished(AccountTaskState::STATE_FAILED_HARD, invalidProfileMessage);
++                        return;
++                    }
++                    const auto& profileName = profileNameValue.toString();
++                    profileMap.insert({ profileName, profileValue });
++                    profileNames.append(profileName);
++                }
++                bool ok;
++                const auto& profileName =
++                    QInputDialog::getItem(nullptr, tr("Select a player"), tr("Select a player:"), profileNames, 0, false, &ok);
++
++                if (!ok || profileName.isEmpty()) {
++                    emit finished(AccountTaskState::STATE_FAILED_SOFT, tr("Authentication cancelled."));
++                    return;
++                }
++                profile = profileMap[profileName];
++                m_didSelectProfile = true;
++            }
++        }
++    }
++
++    auto profileObj = profile.toObject();
++    for (auto i = profileObj.constBegin(); i != profileObj.constEnd(); ++i) {
++        if (i.key() == "name" && i.value().isString()) {
++            m_data->minecraftProfile.name = i->toString();
++        } else if (i.key() == "id" && i.value().isString()) {
++            m_data->minecraftProfile.id = i->toString();
++        }
++    }
++
++    if (m_data->minecraftProfile.id.isEmpty()) {
++        emit finished(AccountTaskState::STATE_FAILED_HARD, tr("Authentication server didn't send a UUID in selected profile."));
++        return;
++    }
++
++    if (m_didSelectProfile) {
++        // The authlib-injector specification requires that we refresh immediately after the user has selected a profile:
++        // https://github.com/yushijinhun/authlib-injector/wiki/%E5%90%AF%E5%8A%A8%E5%99%A8%E6%8A%80%E6%9C%AF%E8%A7%84%E8%8C%83#%E8%B4%A6%E6%88%B7%E7%9A%84%E6%B7%BB%E5%8A%A0
++        refresh();
++        return;
++    }
++
++    emit finished(AccountTaskState::STATE_WORKING, "Logged in");
++}
++
++void YggdrasilStep::processError(QJsonObject responseData)
++{
++    QJsonValue errorVal = responseData.value("error");
++    QJsonValue errorMessageValue = responseData.value("errorMessage");
++
++    if (errorVal.isString() && errorMessageValue.isString()) {
++        emit finished(AccountTaskState::STATE_FAILED_HARD, errorMessageValue.toString(""));
++    } else {
++        // Error is not in standard format. Don't set m_error and return unknown error.
++        emit finished(AccountTaskState::STATE_FAILED_HARD, tr("An unknown Yggdrasil error occurred."));
++    }
++}
+diff --git a/launcher/minecraft/auth/steps/YggdrasilStep.h b/launcher/minecraft/auth/steps/YggdrasilStep.h
+new file mode 100644
+index 000000000..f8254e751
+--- /dev/null
++++ b/launcher/minecraft/auth/steps/YggdrasilStep.h
+@@ -0,0 +1,52 @@
++// SPDX-License-Identifier: GPL-3.0-only
++/*
++ *  Prism Launcher - Minecraft Launcher
++ *  Copyright (C) 2024 Evan Goode <mail@evangoo.de>
++ *
++ *  This program is free software: you can redistribute it and/or modify
++ *  it under the terms of the GNU General Public License as published by
++ *  the Free Software Foundation, version 3.
++ *
++ *  This program is distributed in the hope that it will be useful,
++ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
++ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ *  GNU General Public License for more details.
++ *
++ *  You should have received a copy of the GNU General Public License
++ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++
++#pragma once
++#include <QObject>
++#include <optional>
++
++#include "minecraft/auth/AuthStep.h"
++#include "net/NetJob.h"
++#include "net/Request.h"
++
++class YggdrasilStep : public AuthStep {
++    Q_OBJECT
++
++   public:
++    explicit YggdrasilStep(AccountData* data, std::optional<QString> password);
++    virtual ~YggdrasilStep() noexcept = default;
++
++    void perform() override;
++
++    QString describe() override;
++
++   private slots:
++    void onRequestDone(QByteArray* response);
++
++   private:
++    void login(QString password);
++    void refresh();
++
++    void processResponse(QJsonObject responseData);
++    void processError(QJsonObject responseData);
++
++    std::optional<QString> m_password;
++    Net::Request::Ptr m_request;
++    NetJob::Ptr m_task;
++    bool m_didSelectProfile = false;
++};
+diff --git a/launcher/minecraft/launch/ApplyAuthlibInjector.cpp b/launcher/minecraft/launch/ApplyAuthlibInjector.cpp
+new file mode 100644
+index 000000000..41314597f
+--- /dev/null
++++ b/launcher/minecraft/launch/ApplyAuthlibInjector.cpp
+@@ -0,0 +1,125 @@
++// SPDX-License-Identifier: GPL-3.0-only
++/*
++ *  Prism Launcher - Minecraft Launcher
++ *  Copyright (C) 2026 so5iso4ka <so5iso4ka@icloud.com>
++ *
++ *  This program is free software: you can redistribute it and/or modify
++ *  it under the terms of the GNU General Public License as published by
++ *  the Free Software Foundation, version 3.
++ *
++ *  This program is distributed in the hope that it will be useful,
++ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
++ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ *  GNU General Public License for more details.
++ *
++ *  You should have received a copy of the GNU General Public License
++ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++
++#include "ApplyAuthlibInjector.h"
++
++#include <utility>
++
++#include "Application.h"
++#include "launch/LaunchTask.h"
++#include "meta/Index.h"
++#include "minecraft/MinecraftInstance.h"
++#include "minecraft/PackProfile.h"
++#include "tasks/SequentialTask.h"
++
++namespace {
++const QString AUTH_LIB_INJECTOR_UID = QStringLiteral("moe.yushi.authlibinjector");
++}
++
++ApplyAuthlibInjector::ApplyAuthlibInjector(LaunchTask* parent, RuntimeContext& ctx, Net::Mode netMode)
++    : LaunchStep(parent), m_instance(parent->instance()), m_ctx(&ctx), m_netMode(netMode)
++{}
++
++void ApplyAuthlibInjector::executeTask()
++{
++    emit logLine("", MessageLevel::Launcher);
++    startMetaTask();
++}
++
++void ApplyAuthlibInjector::startMetaTask()
++{
++    Meta::Index* index = APPLICATION->metadataIndex();
++    auto versionList = index->get(AUTH_LIB_INJECTOR_UID);
++
++    if (versionList->isLoaded()) {
++        onMetaRequestDone(versionList);
++        return;
++    }
++
++    auto task = makeShared<SequentialTask>(tr("Load authlib-injector metadata"));
++    task->addTask(index->loadTask(m_netMode));
++    task->addTask(versionList->loadTask(m_netMode));
++
++    m_task = task;
++
++    connect(m_task.get(), &Task::succeeded, this, [this, versionList] { onMetaRequestDone(versionList); });
++    connect(m_task.get(), &Task::failed, this, [this](QString reason) {
++        emit logLine(tr("authlib-injector metadata could not be loaded:\n%1").arg(reason), MessageLevel::Error);
++        emitFailed(std::move(reason));
++    });
++
++    m_task->start();
++}
++
++void ApplyAuthlibInjector::onMetaRequestDone(const Meta::VersionList::Ptr& versionList)
++{
++    auto versions = versionList->versions();
++    Meta::Version::Ptr recommended;
++    Meta::Version::Ptr preferred;
++
++    const auto preferredDescriptor = APPLICATION->settings()->get("AuthlibInjectorVersion").toString();
++
++    for (const auto& version : versions) {
++        if (!version) {
++            continue;
++        }
++        if (!recommended && version->isRecommended()) {
++            recommended = version;
++        }
++        if (!preferredDescriptor.isEmpty() && version->descriptor() == preferredDescriptor) {
++            preferred = version;
++        }
++    }
++
++    if (!preferred && !preferredDescriptor.isEmpty()) {
++        emit logLine(tr("No authlib-injector %1 found; falling back to %2")
++                         .arg(preferredDescriptor, recommended ? recommended->descriptor() : tr("recommended")),
++                     MessageLevel::Warning);
++    }
++
++    auto selected = preferred ? preferred : recommended;
++    if (!selected) {
++        emit logLine(tr("No suitable authlib-injector version could be found"), MessageLevel::Error);
++        emitFailed(tr("No suitable authlib-injector version could be found"));
++        return;
++    }
++
++    startApplyTask(selected);
++}
++
++void ApplyAuthlibInjector::startApplyTask(const Meta::Version::Ptr& version)
++{
++    if (!version->isLoaded()) {
++        m_task = APPLICATION->metadataIndex()->loadVersion(version->uid(), version->version(), m_netMode);
++        connect(m_task.get(), &Task::succeeded, this, [this, version] { apply(version); });
++        connect(m_task.get(), &Task::failed, this, [this, version = version->name()](QString reason) {
++            emit logLine(tr("authlib-injector '%1' could not be loaded:\n%2").arg(version, reason), MessageLevel::Error);
++            emitFailed(std::move(reason));
++        });
++        m_task->start();
++    } else {
++        apply(version);
++    }
++}
++
++void ApplyAuthlibInjector::apply(const Meta::Version::Ptr& version)
++{
++    emit logLine(tr("Using authlib-injector %1").arg(version->descriptor()), MessageLevel::Launcher);
++    version->data()->applyTo(m_instance->getPackProfile()->getProfile().get(), *m_ctx);
++    emitSucceeded();
++}
+diff --git a/launcher/minecraft/launch/ApplyAuthlibInjector.h b/launcher/minecraft/launch/ApplyAuthlibInjector.h
+new file mode 100644
+index 000000000..01c9a5690
+--- /dev/null
++++ b/launcher/minecraft/launch/ApplyAuthlibInjector.h
+@@ -0,0 +1,50 @@
++// SPDX-License-Identifier: GPL-3.0-only
++/*
++ *  Prism Launcher - Minecraft Launcher
++ *  Copyright (C) 2026 so5iso4ka <so5iso4ka@icloud.com>
++ *
++ *  This program is free software: you can redistribute it and/or modify
++ *  it under the terms of the GNU General Public License as published by
++ *  the Free Software Foundation, version 3.
++ *
++ *  This program is distributed in the hope that it will be useful,
++ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
++ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ *  GNU General Public License for more details.
++ *
++ *  You should have received a copy of the GNU General Public License
++ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++
++#pragma once
++
++#include "launch/LaunchStep.h"
++#include "meta/Version.h"
++#include "meta/VersionList.h"
++#include "net/Mode.h"
++
++class MinecraftInstance;
++struct RuntimeContext;
++
++class ApplyAuthlibInjector : public LaunchStep {
++    Q_OBJECT
++   public:
++    explicit ApplyAuthlibInjector(LaunchTask* parent, RuntimeContext& ctx, Net::Mode netMode);
++    ~ApplyAuthlibInjector() override = default;
++
++    bool canAbort() const override { return false; }
++
++   protected:
++    void executeTask() override;
++
++   private:
++    void startMetaTask();
++    void onMetaRequestDone(const Meta::VersionList::Ptr& versionList);
++    void startApplyTask(const Meta::Version::Ptr& version);
++    void apply(const Meta::Version::Ptr& version);
++
++    MinecraftInstance* m_instance;
++    RuntimeContext* m_ctx;
++    Task::Ptr m_task;
++    Net::Mode m_netMode;
++};
+diff --git a/launcher/minecraft/launch/LauncherPartLaunch.cpp b/launcher/minecraft/launch/LauncherPartLaunch.cpp
+index 3b6fb8f50..6ae240cdb 100644
+--- a/launcher/minecraft/launch/LauncherPartLaunch.cpp
++++ b/launcher/minecraft/launch/LauncherPartLaunch.cpp
+@@ -2,6 +2,7 @@
+ /*
+  *  Prism Launcher - Minecraft Launcher
+  *  Copyright (C) 2022 Sefa Eyeoglu <contact@scrumplex.net>
++ *  Copyright (C) 2023-2024 Evan Goode <mail@evangoo.de>
+  *
+  *  This program is free software: you can redistribute it and/or modify
+  *  it under the terms of the GNU General Public License as published by
+@@ -92,7 +93,8 @@ void LauncherPartLaunch::executeTask()
+     }
+ 
+     m_launchScript = instance->createLaunchScript(m_session, m_targetToJoin);
+-    QStringList args = instance->javaArguments();
++    QStringList args = instance->processAuthArgs(m_session);
++    args.append(instance->javaArguments());
+     QString allArgs = args.join(" ");
+     emit logLine("Java arguments:\n  " + m_parent->censorPrivateInfo(allArgs) + "\n", MessageLevel::Launcher);
+ 
+diff --git a/launcher/ui/dialogs/AuthlibInjectorLoginDialog.cpp b/launcher/ui/dialogs/AuthlibInjectorLoginDialog.cpp
+new file mode 100644
+index 000000000..d154510ea
+--- /dev/null
++++ b/launcher/ui/dialogs/AuthlibInjectorLoginDialog.cpp
+@@ -0,0 +1,183 @@
++// SPDX-License-Identifier: GPL-3.0-only
++/*
++ *  Prism Launcher - Minecraft Launcher
++ *  Copyright (C) 2023 Evan Goode <mail@evangoo.de>
++ *
++ *  This program is free software: you can redistribute it and/or modify
++ *  it under the terms of the GNU General Public License as published by
++ *  the Free Software Foundation, version 3.
++ *
++ *  This program is distributed in the hope that it will be useful,
++ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
++ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ *  GNU General Public License for more details.
++ *
++ *  You should have received a copy of the GNU General Public License
++ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++
++#include "AuthlibInjectorLoginDialog.h"
++#include "ui_AuthlibInjectorLoginDialog.h"
++
++#include <QDebug>
++#include <QDialogButtonBox>
++#include <QPushButton>
++
++#include "Application.h"
++#include "GetAuthlibInjectorApiLocation.h"
++#include "net/NetJob.h"
++
++AuthlibInjectorLoginDialog::AuthlibInjectorLoginDialog(QWidget* parent) : QDialog(parent), ui(new Ui::AuthlibInjectorLoginDialog)
++{
++    ui->setupUi(this);
++    setFixedWidth(400);
++    ui->userTextBox->setFocus();
++    ui->loadingLabel->setVisible(false);
++    ui->errorMessage->setVisible(false);
++    ui->buttonBox->button(QDialogButtonBox::Ok)->setEnabled(false);
++    ui->buttonBox->button(QDialogButtonBox::Cancel)->setText(tr("Cancel"));
++    ui->buttonBox->button(QDialogButtonBox::Ok)->setText(tr("OK"));
++
++    connect(ui->buttonBox, &QDialogButtonBox::accepted, this, &QDialog::accept);
++    connect(ui->buttonBox, &QDialogButtonBox::rejected, this, &QDialog::reject);
++}
++
++AuthlibInjectorLoginDialog::~AuthlibInjectorLoginDialog()
++{
++    delete ui;
++}
++
++QString AuthlibInjectorLoginDialog::fixUrl(QString url) const
++{
++    QString fixed{ url };
++    fixed = fixed.trimmed();
++    if (!fixed.contains("://")) {
++        fixed.prepend("https://");
++    }
++    if (fixed.endsWith("/")) {
++        fixed = fixed.left(fixed.size() - 1);
++    }
++    return fixed;
++}
++
++// Stage 1: User interaction
++void AuthlibInjectorLoginDialog::accept()
++{
++    ui->errorMessage->setVisible(false);
++    auto fixedAuthlibInjectorUrl = fixUrl(ui->authlibInjectorTextBox->text());
++
++    setUserInputsEnabled(false);
++    ui->loadingLabel->setVisible(true);
++
++    // Get the authlib-injector API root
++    auto netJob = NetJob::Ptr(new NetJob("Get authlib-injector API root", APPLICATION->network()));
++    netJob->setAskRetry(false);
++
++    auto username = ui->userTextBox->text();
++
++    auto [req, header] = makeGetAuthlibInjectorApiLocationRequest(QUrl(fixedAuthlibInjectorUrl));
++    m_apiLocationRequest = req;
++    m_apiLocationHeader = header;
++    m_username = username;
++    m_authlibInjectorUrl = QUrl(fixedAuthlibInjectorUrl);
++
++    netJob->addNetAction(m_apiLocationRequest);
++
++    m_apiLocationTask.reset(netJob);
++    connect(netJob.get(), &NetJob::succeeded, this, &AuthlibInjectorLoginDialog::onApiLocationTaskSucceeded);
++    connect(netJob.get(), &NetJob::failed, this, &AuthlibInjectorLoginDialog::onApiLocationTaskFailed);
++    m_apiLocationTask->start();
++}
++
++void AuthlibInjectorLoginDialog::setUserInputsEnabled(bool enable)
++{
++    ui->userTextBox->setEnabled(enable);
++    ui->passTextBox->setEnabled(enable);
++    ui->authlibInjectorTextBox->setEnabled(enable);
++    ui->buttonBox->setEnabled(enable);
++}
++
++// Enable the OK button only when all textboxes contain something.
++void AuthlibInjectorLoginDialog::on_userTextBox_textEdited(const QString& newText)
++{
++    ui->buttonBox->button(QDialogButtonBox::Ok)
++        ->setEnabled(!newText.isEmpty() && !ui->passTextBox->text().isEmpty() && !ui->authlibInjectorTextBox->text().isEmpty());
++}
++void AuthlibInjectorLoginDialog::on_passTextBox_textEdited(const QString& newText)
++{
++    ui->buttonBox->button(QDialogButtonBox::Ok)
++        ->setEnabled(!newText.isEmpty() && !ui->userTextBox->text().isEmpty() && !ui->authlibInjectorTextBox->text().isEmpty());
++}
++void AuthlibInjectorLoginDialog::on_authlibInjectorTextBox_textEdited(const QString& newText)
++{
++    ui->buttonBox->button(QDialogButtonBox::Ok)
++        ->setEnabled(!newText.isEmpty() && !ui->userTextBox->text().isEmpty() && !ui->passTextBox->text().isEmpty());
++}
++
++void AuthlibInjectorLoginDialog::onApiLocationTaskFailed(const QString& reason)
++{
++    Q_UNUSED(reason);
++    onTaskFailed(m_apiLocationRequest->errorString());
++}
++
++void AuthlibInjectorLoginDialog::onTaskFailed(const QString& reason)
++{
++    // Set message
++    auto lines = reason.split('\n');
++    QString processed;
++    for (auto line : lines) {
++        if (line.size()) {
++            processed += "<font color='red'>" + line + "</font><br />";
++        } else {
++            processed += "<br />";
++        }
++    }
++    ui->errorMessage->setText(processed);
++    ui->errorMessage->setVisible(true);
++
++    // Re-enable user-interaction
++    setUserInputsEnabled(true);
++    ui->loadingLabel->setVisible(false);
++}
++
++void AuthlibInjectorLoginDialog::onApiLocationTaskSucceeded()
++{
++    QUrl url = m_authlibInjectorUrl;
++    const QString location = m_apiLocationHeader ? *m_apiLocationHeader : QString();
++    if (!location.isEmpty()) {
++        url = url.resolved(location);
++    } else {
++        qDebug() << "X-Authlib-Injector-API-Location header not found!";
++    }
++
++    const QString encodedUrl = QString::fromUtf8(url.toEncoded(QUrl::FullyEncoded));
++    m_account = MinecraftAccount::createFromUsernameAuthlibInjector(m_username, encodedUrl);
++    m_loginTask = m_account->login(false, ui->passTextBox->text());
++    connect(m_loginTask.get(), &Task::failed, this, &AuthlibInjectorLoginDialog::onTaskFailed);
++    connect(m_loginTask.get(), &Task::succeeded, this, &AuthlibInjectorLoginDialog::onTaskSucceeded);
++    connect(m_loginTask.get(), &Task::status, this, &AuthlibInjectorLoginDialog::onTaskStatus);
++    m_loginTask->start();
++}
++
++void AuthlibInjectorLoginDialog::onTaskSucceeded()
++{
++    QDialog::accept();
++}
++
++void AuthlibInjectorLoginDialog::onTaskStatus(const QString& status)
++{
++    ui->errorMessage->setText(status);
++    ui->errorMessage->setVisible(true);
++}
++
++// Public interface
++MinecraftAccountPtr AuthlibInjectorLoginDialog::newAccount(QWidget* parent, QString msg)
++{
++    AuthlibInjectorLoginDialog dlg(parent);
++    dlg.ui->label->setText(msg);
++    dlg.adjustSize();
++    if (dlg.exec() == QDialog::Accepted) {
++        return dlg.m_account;
++    }
++    return nullptr;
++}
+diff --git a/launcher/ui/dialogs/AuthlibInjectorLoginDialog.h b/launcher/ui/dialogs/AuthlibInjectorLoginDialog.h
+new file mode 100644
+index 000000000..61e42722f
+--- /dev/null
++++ b/launcher/ui/dialogs/AuthlibInjectorLoginDialog.h
+@@ -0,0 +1,66 @@
++/* Copyright 2013-2021 MultiMC Contributors
++ * Copyright (C) 2023 Evan Goode <mail@evangoo.de>
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#pragma once
++
++#include <QDialog>
++#include <QUrl>
++
++#include "minecraft/auth/MinecraftAccount.h"
++#include "net/Request.h"
++#include "tasks/Task.h"
++
++namespace Ui {
++class AuthlibInjectorLoginDialog;
++}
++
++class AuthlibInjectorLoginDialog : public QDialog {
++    Q_OBJECT
++
++   public:
++    ~AuthlibInjectorLoginDialog();
++
++    static MinecraftAccountPtr newAccount(QWidget* parent, QString message);
++
++   private:
++    explicit AuthlibInjectorLoginDialog(QWidget* parent = 0);
++
++    void setUserInputsEnabled(bool enable);
++
++   protected slots:
++    void accept();
++
++    void onApiLocationTaskSucceeded();
++    void onApiLocationTaskFailed(const QString& reason);
++    void onTaskFailed(const QString& reason);
++    void onTaskSucceeded();
++    void onTaskStatus(const QString& status);
++
++    void on_userTextBox_textEdited(const QString& newText);
++    void on_passTextBox_textEdited(const QString& newText);
++    void on_authlibInjectorTextBox_textEdited(const QString& newText);
++
++   private:
++    QString fixUrl(QString url) const;
++    Ui::AuthlibInjectorLoginDialog* ui;
++    MinecraftAccountPtr m_account;
++    Task::Ptr m_loginTask;
++    Task::Ptr m_apiLocationTask;
++    Net::Request::Ptr m_apiLocationRequest;
++    QString* m_apiLocationHeader = nullptr;
++    QString m_username;
++    QUrl m_authlibInjectorUrl;
++};
+diff --git a/launcher/ui/dialogs/AuthlibInjectorLoginDialog.ui b/launcher/ui/dialogs/AuthlibInjectorLoginDialog.ui
+new file mode 100644
+index 000000000..b16a4344e
+--- /dev/null
++++ b/launcher/ui/dialogs/AuthlibInjectorLoginDialog.ui
+@@ -0,0 +1,117 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<!-- Copyright (C) 2023 Evan Goode <mail@evangoo.de> -->
++<ui version="4.0">
++ <class>AuthlibInjectorLoginDialog</class>
++ <widget class="QDialog" name="AuthlibInjectorLoginDialog">
++  <property name="geometry">
++   <rect>
++    <x>0</x>
++    <y>0</y>
++    <width>400</width>
++    <height>300</height>
++   </rect>
++  </property>
++  <property name="sizePolicy">
++   <sizepolicy hsizetype="Fixed" vsizetype="Fixed">
++    <horstretch>0</horstretch>
++    <verstretch>0</verstretch>
++   </sizepolicy>
++  </property>
++  <property name="windowTitle">
++   <string>Add Account</string>
++  </property>
++  <layout class="QVBoxLayout" name="verticalLayout">
++   <item>
++    <widget class="QLabel" name="label">
++     <property name="text">
++      <string notr="true">Message label placeholder.</string>
++     </property>
++     <property name="textFormat">
++      <enum>Qt::RichText</enum>
++     </property>
++     <property name="wordWrap">
++      <bool>true</bool>
++     </property>
++     <property name="textInteractionFlags">
++      <set>Qt::LinksAccessibleByKeyboard|Qt::LinksAccessibleByMouse|Qt::TextBrowserInteraction|Qt::TextSelectableByKeyboard|Qt::TextSelectableByMouse</set>
++     </property>
++     <property name="openExternalLinks">
++      <bool>true</bool>
++     </property>
++    </widget>
++   </item>
++   <item>
++    <widget class="QLineEdit" name="userTextBox">
++     <property name="placeholderText">
++      <string>Username</string>
++     </property>
++    </widget>
++   </item>
++   <item>
++    <widget class="QLineEdit" name="passTextBox">
++     <property name="echoMode">
++      <enum>QLineEdit::Password</enum>
++     </property>
++     <property name="placeholderText">
++      <string>Password</string>
++     </property>
++    </widget>
++   </item>
++   <item>
++    <widget class="QLineEdit" name="authlibInjectorTextBox">
++     <property name="placeholderText">
++      <string>https://example.com/authlib-injector</string>
++     </property>
++    </widget>
++   </item>
++   <item>
++    <widget class="QLabel" name="loadingLabel">
++     <property name="font">
++      <font>
++       <pointsize>16</pointsize>
++       <weight>75</weight>
++       <bold>true</bold>
++      </font>
++     </property>
++     <property name="text">
++      <string>Please wait...</string>
++     </property>
++     <property name="alignment">
++      <set>Qt::AlignCenter</set>
++     </property>
++     <property name="wordWrap">
++      <bool>true</bool>
++     </property>
++    </widget>
++   </item>
++   <item>
++    <widget class="QLabel" name="errorMessage">
++     <property name="text">
++      <string notr="true">Error message label placeholder.</string>
++     </property>
++     <property name="textFormat">
++      <enum>Qt::RichText</enum>
++     </property>
++     <property name="textInteractionFlags">
++      <set>Qt::LinksAccessibleByKeyboard|Qt::LinksAccessibleByMouse|Qt::TextBrowserInteraction|Qt::TextSelectableByKeyboard|Qt::TextSelectableByMouse</set>
++     </property>
++     <property name="openExternalLinks">
++      <bool>true</bool>
++     </property>
++    </widget>
++   </item>
++   <item>
++    <widget class="QDialogButtonBox" name="buttonBox">
++     <property name="orientation">
++      <enum>Qt::Horizontal</enum>
++     </property>
++     <property name="standardButtons">
++      <set>QDialogButtonBox::Cancel|QDialogButtonBox::Ok</set>
++     </property>
++    </widget>
++   </item>
++  </layout>
++ </widget>
++ <resources/>
++ <connections/>
++</ui>
+diff --git a/launcher/ui/pages/global/AccountListPage.cpp b/launcher/ui/pages/global/AccountListPage.cpp
+index 270ad977c..efed9bbab 100644
+--- a/launcher/ui/pages/global/AccountListPage.cpp
++++ b/launcher/ui/pages/global/AccountListPage.cpp
+@@ -3,6 +3,7 @@
+  *  Prism Launcher - Minecraft Launcher
+  *  Copyright (C) 2022 Sefa Eyeoglu <contact@scrumplex.net>
+  *  Copyright (c) 2022 Jamie Mansfield <jmansfield@cadixdev.org>
++ *  Copyright (C) 2023-2024 Evan Goode <mail@evangoo.de>
+  *
+  *  This program is free software: you can redistribute it and/or modify
+  *  it under the terms of the GNU General Public License as published by
+@@ -44,6 +45,7 @@
+ 
+ #include <QDebug>
+ 
++#include "ui/dialogs/AuthlibInjectorLoginDialog.h"
+ #include "ui/dialogs/ChooseOfflineNameDialog.h"
+ #include "ui/dialogs/CustomMessageBox.h"
+ #include "ui/dialogs/MSALoginDialog.h"
+@@ -127,6 +129,27 @@ void AccountListPage::listChanged()
+     updateButtonStates();
+ }
+ 
++void AccountListPage::on_actionAddCustom_triggered()
++{
++    if (!m_accounts->anyAccountIsValid()) {
++        QMessageBox::warning(this, tr("Error"),
++                             tr("You must add a Microsoft account that owns Minecraft before you can add a custom account."));
++        return;
++    }
++
++    auto account = AuthlibInjectorLoginDialog::newAccount(
++        this, tr("Please enter your username, password, and the URL of your authlib-injector API server."
++                 "<br><br>"
++                 "<b>Caution!</b> Your username and password will be sent to the authentication server you specify!"));
++
++    if (account) {
++        m_accounts->addAccount(account);
++        if (m_accounts->count() == 1) {
++            m_accounts->setDefaultAccount(account);
++        }
++    }
++}
++
+ void AccountListPage::on_actionAddMicrosoft_triggered()
+ {
+     auto account = MSALoginDialog::newAccount(this);
+@@ -209,6 +232,7 @@ void AccountListPage::updateButtonStates()
+     bool hasSelection = !selection.empty();
+     bool accountIsReady = false;
+     bool accountIsOnline = false;
++    bool accountCanManageSkins = false;
+     bool accountCanMoveUp = false;
+     bool accountCanMoveDown = false;
+     if (hasSelection) {
+@@ -216,6 +240,7 @@ void AccountListPage::updateButtonStates()
+         MinecraftAccountPtr account = selected.data(AccountList::PointerRole).value<MinecraftAccountPtr>();
+         accountIsReady = !account->isActive();
+         accountIsOnline = account->accountType() != AccountType::Offline;
++        accountCanManageSkins = account->accountType() == AccountType::MSA;
+ 
+         accountCanMoveUp = selected.row() > 0;
+         int indexOfLast = m_accounts->count() - 1;
+@@ -223,7 +248,7 @@ void AccountListPage::updateButtonStates()
+     }
+     ui->actionRemove->setEnabled(accountIsReady);
+     ui->actionSetDefault->setEnabled(accountIsReady);
+-    ui->actionManageSkins->setEnabled(accountIsReady && accountIsOnline);
++    ui->actionManageSkins->setEnabled(accountIsReady && accountCanManageSkins);
+     ui->actionRefresh->setEnabled(accountIsReady && accountIsOnline);
+ 
+     if (m_accounts->defaultAccount().get() == nullptr) {
+diff --git a/launcher/ui/pages/global/AccountListPage.h b/launcher/ui/pages/global/AccountListPage.h
+index bee56cb58..9c6f96439 100644
+--- a/launcher/ui/pages/global/AccountListPage.h
++++ b/launcher/ui/pages/global/AccountListPage.h
+@@ -3,6 +3,7 @@
+  *  Prism Launcher - Minecraft Launcher
+  *  Copyright (C) 2022 Sefa Eyeoglu <contact@scrumplex.net>
+  *  Copyright (c) 2022 Jamie Mansfield <jmansfield@cadixdev.org>
++ *  Copyright (C) 2023-2024 Evan Goode <mail@evangoo.de>
+  *
+  *  This program is free software: you can redistribute it and/or modify
+  *  it under the terms of the GNU General Public License as published by
+@@ -69,6 +70,7 @@ class AccountListPage : public QMainWindow, public BasePage {
+     void retranslate() override;
+ 
+    public slots:
++    void on_actionAddCustom_triggered();
+     void on_actionAddMicrosoft_triggered();
+     void on_actionAddOffline_triggered();
+     void on_actionRemove_triggered();
+diff --git a/launcher/ui/pages/global/AccountListPage.ui b/launcher/ui/pages/global/AccountListPage.ui
+index 6fa004ed7..1546ca7f2 100644
+--- a/launcher/ui/pages/global/AccountListPage.ui
++++ b/launcher/ui/pages/global/AccountListPage.ui
+@@ -1,4 +1,5 @@
+ <?xml version="1.0" encoding="UTF-8"?>
++<!-- Authlib-injector account action based on Fjord Launcher, Copyright (C) 2023-2024 Evan Goode <mail@evangoo.de> -->
+ <ui version="4.0">
+  <class>AccountListPage</class>
+  <widget class="QMainWindow" name="AccountListPage">
+@@ -53,6 +54,7 @@
+     <bool>false</bool>
+    </attribute>
+    <addaction name="actionAddMicrosoft"/>
++   <addaction name="actionAddCustom"/>
+    <addaction name="actionAddOffline"/>
+    <addaction name="actionRefresh"/>
+    <addaction name="actionRemove"/>
+@@ -94,6 +96,14 @@
+     <string>Add &amp;Offline</string>
+    </property>
+   </action>
++  <action name="actionAddCustom">
++   <property name="text">
++    <string>Add Custom</string>
++   </property>
++   <property name="toolTip">
++    <string>Add custom authentication system account</string>
++   </property>
++  </action>
+   <action name="actionRefresh">
+    <property name="text">
+     <string>&amp;Refresh</string>
+diff --git a/launcher/ui/widgets/MinecraftSettingsWidget.cpp b/launcher/ui/widgets/MinecraftSettingsWidget.cpp
+index 0d7f959dd..04f4c5222 100644
+--- a/launcher/ui/widgets/MinecraftSettingsWidget.cpp
++++ b/launcher/ui/widgets/MinecraftSettingsWidget.cpp
+@@ -4,6 +4,7 @@
+  *  Copyright (c) 2022 Jamie Mansfield <jmansfield@cadixdev.org>
+  *  Copyright (C) 2022 Sefa Eyeoglu <contact@scrumplex.net>
+  *  Copyright (C) 2024 TheKodeToad <TheKodeToad@proton.me>
++ *  Copyright (C) 2026 so5iso4ka <so5iso4ka@icloud.com>
+  *
+  *  This program is free software: you can redistribute it and/or modify
+  *  it under the terms of the GNU General Public License as published by
+@@ -40,13 +41,16 @@
+ #include "ui_MinecraftSettingsWidget.h"
+ 
+ #include <QFileDialog>
++#include <QMenu>
+ #include "Application.h"
+ #include "BuildConfig.h"
+ #include "Json.h"
++#include "meta/Index.h"
+ #include "minecraft/PackProfile.h"
+ #include "minecraft/WorldList.h"
+ #include "minecraft/auth/AccountList.h"
+ #include "settings/Setting.h"
++#include "ui/dialogs/VersionSelectDialog.h"
+ 
+ MinecraftSettingsWidget::MinecraftSettingsWidget(MinecraftInstance* instance, QWidget* parent)
+     : QWidget(parent), m_instance(instance), m_ui(new Ui::MinecraftSettingsWidget)
+@@ -64,6 +68,8 @@ MinecraftSettingsWidget::MinecraftSettingsWidget(MinecraftInstance* instance, QW
+         m_ui->countGameTime->hide();
+         m_ui->latestMCVersionGroupBox->hide();
+     } else {
++        m_ui->authGroupBox->hide();
++
+         m_javaSettings = new JavaSettingsWidget(m_instance, this);
+         m_ui->javaScrollArea->setWidget(m_javaSettings);
+ 
+@@ -130,6 +136,13 @@ MinecraftSettingsWidget::MinecraftSettingsWidget(MinecraftInstance* instance, QW
+         });
+     }
+ 
++    connect(m_ui->injectorVersionButton, &QAbstractButton::clicked, this, &MinecraftSettingsWidget::chooseInjectorVersion);
++
++    auto injectorMenu = new QMenu(this);
++    injectorMenu->addAction(tr("Use recommended"), this, &MinecraftSettingsWidget::resetInjectorVersion);
++    injectorMenu->addAction(tr("Choose version..."), this, &MinecraftSettingsWidget::chooseInjectorVersion);
++    m_ui->injectorVersionButton->setMenu(injectorMenu);
++
+     m_ui->maximizedWarning->hide();
+ 
+     connect(m_ui->maximizedCheckBox, &QCheckBox::toggled, this,
+@@ -242,6 +255,12 @@ void MinecraftSettingsWidget::loadSettings()
+     m_ui->useDiscreteGpuCheck->setChecked(settings->get("UseDiscreteGpu").toBool());
+     m_ui->useZink->setChecked(settings->get("UseZink").toBool());
+ 
++    // authlib-injector (global only)
++    if (m_instance == nullptr) {
++        m_injectorVersionToSave = settings->get("AuthlibInjectorVersion").toString();
++        m_ui->injectorVersionButton->setText(m_injectorVersionToSave.isEmpty() ? tr("Recommended") : m_injectorVersionToSave);
++    }
++
+     if (m_instance != nullptr) {
+         // HACK: if we change enable state of child widgets while it's unchecked this creates inconsistency
+         m_ui->serverJoinGroupBox->setChecked(true);
+@@ -479,6 +498,10 @@ void MinecraftSettingsWidget::saveSettings()
+         settings->set("ShowGameTimeWithoutDays", m_ui->showGameTimeWithoutDays->isChecked());
+     }
+ 
++    if (m_instance == nullptr) {
++        settings->set("AuthlibInjectorVersion", m_injectorVersionToSave);
++    }
++
+     if (m_instance != nullptr) {
+         // Join server on launch
+         bool joinServerOnLaunch = m_ui->serverJoinGroupBox->isChecked();
+@@ -641,3 +664,24 @@ void MinecraftSettingsWidget::selectDataPacksFolder()
+     m_ui->dataPacksPathEdit->setText(path);
+     m_instance->settings()->set("GlobalDataPacksPath", path);
+ }
++
++void MinecraftSettingsWidget::chooseInjectorVersion()
++{
++    auto versions = APPLICATION->metadataIndex()->get("moe.yushi.authlibinjector");
++
++    VersionSelectDialog vd(versions.get(), tr("Select authlib-injector version"), this, true);
++    vd.setCurrentVersion(m_injectorVersionToSave);
++
++    if (!vd.exec() || !vd.selectedVersion()) {
++        return;
++    }
++
++    m_injectorVersionToSave = vd.selectedVersion()->descriptor();
++    m_ui->injectorVersionButton->setText(m_injectorVersionToSave);
++}
++
++void MinecraftSettingsWidget::resetInjectorVersion()
++{
++    m_injectorVersionToSave.clear();
++    m_ui->injectorVersionButton->setText(tr("Recommended"));
++}
+diff --git a/launcher/ui/widgets/MinecraftSettingsWidget.h b/launcher/ui/widgets/MinecraftSettingsWidget.h
+index 9edd7266f..34b98e8f5 100644
+--- a/launcher/ui/widgets/MinecraftSettingsWidget.h
++++ b/launcher/ui/widgets/MinecraftSettingsWidget.h
+@@ -3,6 +3,7 @@
+  *  Prism Launcher - Minecraft Launcher
+  *  Copyright (c) 2022 Jamie Mansfield <jmansfield@cadixdev.org>
+  *  Copyright (C) 2024 TheKodeToad <TheKodeToad@proton.me>
++ *  Copyright (C) 2026 so5iso4ka <so5iso4ka@icloud.com>
+  *
+  *  This program is free software: you can redistribute it and/or modify
+  *  it under the terms of the GNU General Public License as published by
+@@ -60,6 +61,8 @@ class MinecraftSettingsWidget : public QWidget {
+     void saveSelectedLoaders();
+     void saveDataPacksPath();
+     void selectDataPacksFolder();
++    void chooseInjectorVersion();
++    void resetInjectorVersion();
+ 
+    protected:
+     MinecraftInstance* m_instance;
+@@ -68,4 +71,5 @@ class MinecraftSettingsWidget : public QWidget {
+     Ui::MinecraftSettingsWidget* m_ui;
+     JavaSettingsWidget* m_javaSettings = nullptr;
+     bool m_quickPlaySingleplayer = false;
++    QString m_injectorVersionToSave;
+ };
+diff --git a/launcher/ui/widgets/MinecraftSettingsWidget.ui b/launcher/ui/widgets/MinecraftSettingsWidget.ui
+index 96af04d56..b7d84f956 100644
+--- a/launcher/ui/widgets/MinecraftSettingsWidget.ui
++++ b/launcher/ui/widgets/MinecraftSettingsWidget.ui
+@@ -1,4 +1,5 @@
+ <?xml version="1.0" encoding="UTF-8"?>
++<!-- Authentication injector UI based on Freesm Launcher, Copyright (C) 2026 so5iso4ka <so5iso4ka@icloud.com> -->
+ <ui version="4.0">
+  <class>MinecraftSettingsWidget</class>
+  <widget class="QWidget" name="MinecraftSettingsWidget">
+@@ -681,6 +682,52 @@ It is most likely you will need to change the path - please refer to the mod's w
+              </layout>
+             </widget>
+            </item>
++           <item>
++            <widget class="QGroupBox" name="authGroupBox">
++             <property name="title">
++              <string>Authentication Injector</string>
++             </property>
++             <layout class="QVBoxLayout" name="authGroupLayout">
++              <item>
++               <layout class="QHBoxLayout" name="authVersionLayout">
++                <item>
++                 <widget class="QLabel" name="injectorVersionLabel">
++                  <property name="text">
++                   <string>Version:</string>
++                  </property>
++                 </widget>
++                </item>
++                <item>
++                 <widget class="QToolButton" name="injectorVersionButton">
++                  <property name="text">
++                   <string>Recommended</string>
++                  </property>
++                  <property name="popupMode">
++                   <enum>QToolButton::MenuButtonPopup</enum>
++                  </property>
++                  <property name="toolButtonStyle">
++                   <enum>Qt::ToolButtonTextOnly</enum>
++                  </property>
++                 </widget>
++                </item>
++                <item>
++                 <spacer name="authVersionSpacer">
++                  <property name="orientation">
++                   <enum>Qt::Horizontal</enum>
++                  </property>
++                  <property name="sizeHint" stdset="0">
++                   <size>
++                    <width>40</width>
++                    <height>20</height>
++                   </size>
++                  </property>
++                 </spacer>
++                </item>
++               </layout>
++              </item>
++             </layout>
++            </widget>
++           </item>
+            <item>
+             <widget class="QGroupBox" name="nativeWorkaroundsGroupBox">
+              <property name="enabled">
+@@ -1000,6 +1047,10 @@ It is most likely you will need to change the path - please refer to the mod's w
+   <tabstop>legacySettingsGroupBox</tabstop>
+   <tabstop>onlineFixes</tabstop>
+ 
++  <!-- authentication injector -->
++  <tabstop>authGroupBox</tabstop>
++  <tabstop>injectorVersionButton</tabstop>
++
+   <!-- native library workarounds -->
+   <tabstop>nativeWorkaroundsGroupBox</tabstop>
+   <tabstop>useNativeGLFWCheck</tabstop>
+-- 
+2.54.1
+

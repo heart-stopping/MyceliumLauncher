@@ -1,0 +1,244 @@
+From 5767a0be4522ad7e5ffa58301861067da87d2440 Mon Sep 17 00:00:00 2001
+From: atcraft <contributors@atcraft.org>
+Date: Wed, 23 Dec 2026 22:32:54 +0000
+Subject: [PATCH 6/6] Update CI packaging for Mycelium Launcher
+
+---
+ .github/actions/package/linux/action.yml   | 30 +++++++++----------
+ .github/actions/package/macos/action.yml   | 34 +++++++++++-----------
+ .github/actions/package/windows/action.yml | 20 ++++++-------
+ 3 files changed, 42 insertions(+), 42 deletions(-)
+
+diff --git a/.github/actions/package/linux/action.yml b/.github/actions/package/linux/action.yml
+index 2aa153310..639217f10 100644
+--- a/.github/actions/package/linux/action.yml
++++ b/.github/actions/package/linux/action.yml
+@@ -1,5 +1,5 @@
+ name: Package for Linux
+-description: Create Linux packages for Prism Launcher
++description: Create Linux packages for Mycelium Launcher
+ 
+ inputs:
+   version:
+@@ -93,23 +93,23 @@ runs:
+         find "$INSTALL_APPIMAGE_DIR" -name '*gamemode*' -exec rm {} +
+ 
+         #disable OpenGL and Vulkan launcher features until https://github.com/VHSgunzo/sharun/issues/35
+-        echo "PRISMLAUNCHER_DISABLE_GLVULKAN=1" >> "$INSTALL_APPIMAGE_DIR"/.env
++        echo "MYCELIUMLAUNCHER_DISABLE_GLVULKAN=1" >> "$INSTALL_APPIMAGE_DIR"/.env
+         #makes the launcher use portals for file picking
+         echo "QT_QPA_PLATFORMTHEME=xdgdesktopportal" >> "$INSTALL_APPIMAGE_DIR"/.env
+-        ln -s org.prismlauncher.PrismLauncher.metainfo.xml "$INSTALL_APPIMAGE_DIR"/share/metainfo/org.prismlauncher.PrismLauncher.appdata.xml
+-        ln -s share/applications/org.prismlauncher.PrismLauncher.desktop "$INSTALL_APPIMAGE_DIR"
+-        ln -s share/icons/hicolor/256x256/apps/org.prismlauncher.PrismLauncher.png "$INSTALL_APPIMAGE_DIR"
++        ln -s org.atcraft.MyceliumLauncher.metainfo.xml "$INSTALL_APPIMAGE_DIR"/share/metainfo/org.atcraft.MyceliumLauncher.appdata.xml
++        ln -s share/applications/org.atcraft.MyceliumLauncher.desktop "$INSTALL_APPIMAGE_DIR"
++        ln -s share/icons/hicolor/256x256/apps/org.atcraft.MyceliumLauncher.png "$INSTALL_APPIMAGE_DIR"
+         mv "$INSTALL_APPIMAGE_DIR"/{sharun,AppRun}
+         ls -la "$INSTALL_APPIMAGE_DIR"
+ 
+         if [[ "${{ github.ref_type }}" == "tag" ]]; then
+-          APPIMAGE_DEST="PrismLauncher-Linux-$APPIMAGE_ARCH.AppImage"
++          APPIMAGE_DEST="MyceliumLauncher-Linux-$APPIMAGE_ARCH.AppImage"
+         else
+-          APPIMAGE_DEST="PrismLauncher-Linux-$VERSION-${{ inputs.build-type }}-$APPIMAGE_ARCH.AppImage"
++          APPIMAGE_DEST="MyceliumLauncher-Linux-$VERSION-${{ inputs.build-type }}-$APPIMAGE_ARCH.AppImage"
+         fi
+ 
+         mkappimage \
+-          --updateinformation "gh-releases-zsync|${{ github.repository_owner }}|${{ github.event.repository.name }}|latest|PrismLauncher-Linux-$APPIMAGE_ARCH.AppImage.zsync" \
++          --updateinformation "gh-releases-zsync|${{ github.repository_owner }}|${{ github.event.repository.name }}|latest|MyceliumLauncher-Linux-$APPIMAGE_ARCH.AppImage.zsync" \
+           "$INSTALL_APPIMAGE_DIR" \
+           "$APPIMAGE_DEST"
+ 
+@@ -136,22 +136,22 @@ runs:
+ 
+         for l in $(find ${{ env.INSTALL_PORTABLE_DIR }} -type f -o -type l); do l=${l#$(pwd)/}; l=${l#${{ env.INSTALL_PORTABLE_DIR }}/}; l=${l#./}; echo $l; done > ${{ env.INSTALL_PORTABLE_DIR }}/manifest.txt
+         cd ${{ env.INSTALL_PORTABLE_DIR }}
+-        tar -czf ../PrismLauncher-portable.tar.gz *
++        tar -czf ../MyceliumLauncher-portable.tar.gz *
+ 
+     - name: Upload binary tarball
+       uses: actions/upload-artifact@v7
+       with:
+-        name: PrismLauncher-${{ inputs.artifact-name }}-Qt6-Portable-${{ inputs.version }}-${{ inputs.build-type }}
+-        path: PrismLauncher-portable.tar.gz
++        name: MyceliumLauncher-${{ inputs.artifact-name }}-Qt6-Portable-${{ inputs.version }}-${{ inputs.build-type }}
++        path: MyceliumLauncher-portable.tar.gz
+ 
+     - name: Upload AppImage
+       uses: actions/upload-artifact@v7
+       with:
+-        name: PrismLauncher-${{ runner.os }}-${{ inputs.version }}-${{ inputs.build-type }}-${{ env.APPIMAGE_ARCH }}.AppImage
+-        path: PrismLauncher-${{ runner.os }}-*${{ env.APPIMAGE_ARCH }}.AppImage
++        name: MyceliumLauncher-${{ runner.os }}-${{ inputs.version }}-${{ inputs.build-type }}-${{ env.APPIMAGE_ARCH }}.AppImage
++        path: MyceliumLauncher-${{ runner.os }}-*${{ env.APPIMAGE_ARCH }}.AppImage
+ 
+     - name: Upload AppImage Zsync
+       uses: actions/upload-artifact@v7
+       with:
+-        name: PrismLauncher-${{ runner.os }}-${{ inputs.version }}-${{ inputs.build-type }}-${{ env.APPIMAGE_ARCH }}.AppImage.zsync
+-        path: PrismLauncher-${{ runner.os }}-*${{ env.APPIMAGE_ARCH }}.AppImage.zsync
++        name: MyceliumLauncher-${{ runner.os }}-${{ inputs.version }}-${{ inputs.build-type }}-${{ env.APPIMAGE_ARCH }}.AppImage.zsync
++        path: MyceliumLauncher-${{ runner.os }}-*${{ env.APPIMAGE_ARCH }}.AppImage.zsync
+diff --git a/.github/actions/package/macos/action.yml b/.github/actions/package/macos/action.yml
+index 1af01250f..6156ef4b2 100644
+--- a/.github/actions/package/macos/action.yml
++++ b/.github/actions/package/macos/action.yml
+@@ -1,5 +1,5 @@
+ name: Package for macOS
+-description: Create a macOS package for Prism Launcher
++description: Create a macOS package for Mycelium Launcher
+ 
+ inputs:
+   version:
+@@ -62,7 +62,7 @@ runs:
+         cmake --install ${{ env.BUILD_DIR }} --config ${{ inputs.build-type }}
+ 
+         cd ${{ env.INSTALL_DIR }}
+-        chmod +x "PrismLauncher.app/Contents/MacOS/prismlauncher"
++        chmod +x "MyceliumLauncher.app/Contents/MacOS/myceliumlauncher"
+ 
+         if [ -n '${{ inputs.apple-codesign-id }}' ]; then
+           APPLE_CODESIGN_ID='${{ inputs.apple-codesign-id }}'
+@@ -72,8 +72,8 @@ runs:
+           ENTITLEMENTS_FILE='../program_info/AdhocSignedApp.entitlements'
+         fi
+ 
+-        sudo codesign --sign "$APPLE_CODESIGN_ID" --deep --force --entitlements "$ENTITLEMENTS_FILE" --options runtime "PrismLauncher.app/Contents/MacOS/prismlauncher"
+-        mv "PrismLauncher.app" "Prism Launcher.app"
++        sudo codesign --sign "$APPLE_CODESIGN_ID" --deep --force --entitlements "$ENTITLEMENTS_FILE" --options runtime "MyceliumLauncher.app/Contents/MacOS/myceliumlauncher"
++        mv "MyceliumLauncher.app" "Mycelium Launcher.app"
+ 
+     - name: Notarize
+       shell: bash
+@@ -83,18 +83,18 @@ runs:
+         cd ${{ env.INSTALL_DIR }}
+ 
+         if [ -n '${{ inputs.apple-notarize-password }}' ]; then
+-          ditto -c -k --sequesterRsrc --keepParent "Prism Launcher.app" ../PrismLauncher.zip
+-          xcrun notarytool submit ../PrismLauncher.zip \
++          ditto -c -k --sequesterRsrc --keepParent "Mycelium Launcher.app" ../MyceliumLauncher.zip
++          xcrun notarytool submit ../MyceliumLauncher.zip \
+             --wait --progress \
+             --apple-id '${{ inputs.apple-notarize-apple-id }}' \
+             --team-id '${{ inputs.apple-notarize-team-id }}' \
+             --password '${{ inputs.apple-notarize-password }}'
+ 
+-          xcrun stapler staple "Prism Launcher.app"
++          xcrun stapler staple "Mycelium Launcher.app"
+         else
+           echo ":warning: Skipping notarization as credentials are not present." >> $GITHUB_STEP_SUMMARY
+         fi
+-        ditto -c -k --sequesterRsrc --keepParent "Prism Launcher.app" ../PrismLauncher.zip
++        ditto -c -k --sequesterRsrc --keepParent "Mycelium Launcher.app" ../MyceliumLauncher.zip
+ 
+     - name: Create DMG
+       shell: bash
+@@ -104,23 +104,23 @@ runs:
+         cd ${{ env.INSTALL_DIR }}
+ 
+         mkdir -p src
+-        cp -R "Prism Launcher.app" src/
++        cp -R "Mycelium Launcher.app" src/
+ 
+         ln -s /Applications src/
+ 
+         hdiutil create \
+-            -volname "Prism Launcher ${{ inputs.version }}" \
++            -volname "Mycelium Launcher ${{ inputs.version }}" \
+             -srcfolder src \
+             -ov -format ULMO \
+-            "../PrismLauncher.dmg"
++            "../MyceliumLauncher.dmg"
+ 
+     - name: Make Sparkle signature
+       shell: bash
+       run: |
+         if [ '${{ inputs.sparkle-ed25519-key }}' != '' ]; then
+           echo '${{ inputs.sparkle-ed25519-key }}' > ed25519-priv.pem
+-          signature_zip=$(/opt/homebrew/opt/openssl@3/bin/openssl pkeyutl -sign -rawin -in ${{ github.workspace }}/PrismLauncher.zip -inkey ed25519-priv.pem | openssl base64 | tr -d \\n)
+-          signature_dmg=$(/opt/homebrew/opt/openssl@3/bin/openssl pkeyutl -sign -rawin -in ${{ github.workspace }}/PrismLauncher.dmg -inkey ed25519-priv.pem | openssl base64 | tr -d \\n) 
++          signature_zip=$(/opt/homebrew/opt/openssl@3/bin/openssl pkeyutl -sign -rawin -in ${{ github.workspace }}/MyceliumLauncher.zip -inkey ed25519-priv.pem | openssl base64 | tr -d \\n)
++          signature_dmg=$(/opt/homebrew/opt/openssl@3/bin/openssl pkeyutl -sign -rawin -in ${{ github.workspace }}/MyceliumLauncher.dmg -inkey ed25519-priv.pem | openssl base64 | tr -d \\n) 
+           rm ed25519-priv.pem
+           cat >> $GITHUB_STEP_SUMMARY << EOF
+         ### Artifact Information :information_source:
+@@ -137,11 +137,11 @@ runs:
+     - name: Upload binary tarball
+       uses: actions/upload-artifact@v7
+       with:
+-        name: PrismLauncher-${{ inputs.artifact-name }}-${{ inputs.version }}-${{ inputs.build-type }}
+-        path: PrismLauncher.zip
++        name: MyceliumLauncher-${{ inputs.artifact-name }}-${{ inputs.version }}-${{ inputs.build-type }}
++        path: MyceliumLauncher.zip
+ 
+     - name: Upload disk image
+       uses: actions/upload-artifact@v7
+       with:
+-        name: PrismLauncher-${{ inputs.artifact-name }}-${{ inputs.version }}-${{ inputs.build-type }}.dmg
+-        path: PrismLauncher.dmg
++        name: MyceliumLauncher-${{ inputs.artifact-name }}-${{ inputs.version }}-${{ inputs.build-type }}.dmg
++        path: MyceliumLauncher.dmg
+diff --git a/.github/actions/package/windows/action.yml b/.github/actions/package/windows/action.yml
+index d1f5700f6..54f110549 100644
+--- a/.github/actions/package/windows/action.yml
++++ b/.github/actions/package/windows/action.yml
+@@ -1,5 +1,5 @@
+ name: Package for Windows
+-description: Create a Windows package for Prism Launcher
++description: Create a Windows package for Mycelium Launcher
+ 
+ inputs:
+   version:
+@@ -80,8 +80,8 @@ runs:
+       uses: azure/artifact-signing-action@v2
+       with:
+         endpoint: https://eus.codesigning.azure.net/
+-        trusted-signing-account-name: PrismLauncher
+-        certificate-profile-name: PrismLauncher
++        trusted-signing-account-name: MyceliumLauncher
++        certificate-profile-name: MyceliumLauncher
+         files-folder: ${{ github.workspace }}\install\
+         files-folder-filter: dll,exe
+         files-folder-recurse: true
+@@ -153,11 +153,11 @@ runs:
+       uses: azure/artifact-signing-action@v2
+       with:
+         endpoint: https://eus.codesigning.azure.net/
+-        trusted-signing-account-name: PrismLauncher
+-        certificate-profile-name: PrismLauncher
++        trusted-signing-account-name: MyceliumLauncher
++        certificate-profile-name: MyceliumLauncher
+ 
+         files: |
+-          ${{ github.workspace }}\PrismLauncher-Setup.exe
++          ${{ github.workspace }}\MyceliumLauncher-Setup.exe
+ 
+         # recommended in https://github.com/Azure/artifact-signing-action#timestamping-1
+         timestamp-rfc3161: 'http://timestamp.acs.microsoft.com'
+@@ -178,17 +178,17 @@ runs:
+     - name: Upload binary zip
+       uses: actions/upload-artifact@v7
+       with:
+-        name: PrismLauncher-${{ inputs.artifact-name }}-${{ inputs.version }}-${{ inputs.build-type }}
++        name: MyceliumLauncher-${{ inputs.artifact-name }}-${{ inputs.version }}-${{ inputs.build-type }}
+         path: install/**
+ 
+     - name: Upload portable zip
+       uses: actions/upload-artifact@v7
+       with:
+-        name: PrismLauncher-${{ inputs.artifact-name }}-Portable-${{ inputs.version }}-${{ inputs.build-type }}
++        name: MyceliumLauncher-${{ inputs.artifact-name }}-Portable-${{ inputs.version }}-${{ inputs.build-type }}
+         path: install-portable/**
+ 
+     - name: Upload installer
+       uses: actions/upload-artifact@v7
+       with:
+-        name: PrismLauncher-${{ inputs.artifact-name }}-Setup-${{ inputs.version }}-${{ inputs.build-type }}
+-        path: PrismLauncher-Setup.exe
++        name: MyceliumLauncher-${{ inputs.artifact-name }}-Setup-${{ inputs.version }}-${{ inputs.build-type }}
++        path: MyceliumLauncher-Setup.exe
+-- 
+2.54.1
+
