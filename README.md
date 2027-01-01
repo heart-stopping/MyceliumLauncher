@@ -15,6 +15,7 @@ For everything else, visit the [Prism Launcher wiki](https://prismlauncher.org/w
 Downloads for Windows, macOS, and Linux are available in the [releases section](https://github.com/heart-stopping/MyceliumLauncher/releases).
 
 Alternatively, install via Flatpak:
+NOT WORKING YET IGNORE
 
 ```shell
 flatpak install --user https://atcraft.org/flatpak-refs/org.atcraft.MyceliumLauncher.flatpakref
